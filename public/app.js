@@ -1,0 +1,758 @@
+/* global io, google */
+(() => {
+  const $ = (s) => document.querySelector(s);
+  const socket = io();
+
+  const SUGGESTIONS = [
+    'Ein roter Briefkasten', 'Ein Hund', 'Eine Katze', 'Ein Fahrrad mit Korb', 'Eine Windmühle',
+    'Ein Leuchtturm', 'Eine Palme', 'Ein gelbes Auto', 'Eine Telefonzelle', 'Ein Zebrastreifen',
+    'Eine Kirche', 'Ein Spielplatz', 'Ein Traktor', 'Eine Brücke über einen Fluss', 'Ein Polizeiauto',
+    'Ein Bus', 'Eine Tankstelle', 'Ein Mensch mit Hut', 'Ein Boot', 'Ein Kreisverkehr',
+    'Eine Flagge', 'Graffiti', 'Ein Motorrad', 'Eine Kuh', 'Ein Schaf', 'Ein Pferd',
+    'Schnee', 'Ein Strand', 'Ein Wohnmobil', 'Ein Fußballplatz', 'Ein Stoppschild',
+    'Ein Regenschirm', 'Eine Baustelle', 'Ein Kran', 'Eine Statue', 'Ein Springbrunnen',
+    'Ein Marktstand', 'Ein Kinderwagen', 'Eine Parkbank', 'Ein Zug', 'Ein Flugzeug',
+    'Ein Lieferwagen', 'Eine Ampel auf Rot', 'Ein Wasserturm', 'Ein Tunnel', 'Ein Taxi',
+    'Jemand, der in die Kamera winkt', 'Ein Basketballkorb', 'Ein Müllwagen', 'Ein Esel',
+  ];
+
+  // Orte mit guter Street-View-Abdeckung für den „Zufall“-Button
+  const START_SPOTS = [
+    [52.5163, 13.3777, 'DE'], [48.8584, 2.2945, 'FR'], [51.5007, -0.1246, 'GB'], [40.7580, -73.9855, 'US'],
+    [35.6595, 139.7005, 'JP'], [-33.8568, 151.2153, 'AU'], [41.8902, 12.4922, 'IT'], [41.4036, 2.1744, 'ES'],
+    [52.3731, 4.8922, 'NL'], [59.3293, 18.0686, 'SE'], [55.6761, 12.5683, 'DK'], [48.2082, 16.3738, 'AT'],
+    [50.0875, 14.4213, 'CZ'], [47.4979, 19.0402, 'HU'], [38.7223, -9.1393, 'PT'], [37.9715, 23.7267, 'GR'],
+    [-22.9519, -43.2105, 'BR'], [-34.6037, -58.3816, 'AR'], [19.4326, -99.1332, 'MX'], [43.6426, -79.3871, 'CA'],
+    [37.8199, -122.4783, 'US'], [34.1016, -118.3269, 'US'], [1.2868, 103.8545, 'SG'], [13.7563, 100.5018, 'TH'],
+    [37.5665, 126.9780, 'KR'], [-33.9249, 18.4241, 'ZA'], [64.1466, -21.9426, 'IS'], [60.3913, 5.3221, 'NO'],
+    [53.3498, -6.2603, 'IE'], [47.3769, 8.5417, 'CH'], [48.1374, 11.5755, 'DE'], [53.5511, 9.9937, 'DE'],
+    [25.0330, 121.5654, 'TW'], [-36.8485, 174.7633, 'NZ'], [45.4408, 12.3155, 'IT'], [43.7696, 11.2558, 'IT'],
+    [52.2297, 21.0122, 'PL'], [60.1699, 24.9384, 'FI'], [50.8503, 4.3517, 'BE'], [41.0082, 28.9784, 'TR'],
+    [-33.4489, -70.6693, 'CL'], [4.7110, -74.0721, 'CO'], [-12.0464, -77.0428, 'PE'], [14.5995, 120.9842, 'PH'],
+    [-6.2088, 106.8456, 'ID'], [3.1390, 101.6869, 'MY'], [44.4268, 26.1025, 'RO'], [45.8150, 15.9819, 'HR'],
+  ];
+
+  // Länder für die Whitelist/Blacklist (ISO-Codes, Namen liefert der Browser auf Deutsch)
+  const COUNTRY_CODES = ('AD AE AF AG AL AM AO AR AT AU AZ BA BB BD BE BF BG BH BI BJ BM BN BO BR BS BT BW BY BZ CA CD CF CG CH CI CL '
+    + 'CM CN CO CR CU CV CY CZ DE DJ DK DM DO DZ EC EE EG ER ES ET FI FJ FM FO FR GA GB GD GE GG GH GI GL GM GN GQ GR GT GW GY HN HR HT HU '
+    + 'ID IE IL IM IN IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MG MH MK ML MM MN '
+    + 'MR MT MU MV MW MX MY MZ NA NE NG NI NL NO NP NR NZ OM PA PE PG PH PK PL PS PT PW PY QA RO RS RU RW SA SB SC SD SE SG SI SK SL SM SN '
+    + 'SO SR SS ST SV SY SZ TD TG TH TJ TL TM TN TO TR TT TV TW TZ UA UG US UY UZ VA VC VE VN VU WS XK YE ZA ZM ZW').split(' ');
+  const regionNames = new Intl.DisplayNames(['de'], { type: 'region' });
+  const COUNTRIES = COUNTRY_CODES
+    .map((code) => ({ code, name: regionNames.of(code) || code }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'de'));
+  const countryName = (code) => (COUNTRIES.find((c) => c.code === code) || { name: code }).name;
+
+  function countryAllowed(code) {
+    const { countryMode, countries } = state.settings;
+    if (countryMode === 'allow') return countries.includes(code);
+    if (countryMode === 'block') return !countries.includes(code);
+    return true;
+  }
+
+  function countryRuleText() {
+    const { countryMode, countries } = state.settings;
+    const names = countries.map(countryName).sort((a, b) => a.localeCompare(b, 'de')).join(', ');
+    if (countryMode === 'allow') return `Nur erlaubt: ${names}`;
+    if (countryMode === 'block' && countries.length) return `Nicht erlaubt: ${names}`;
+    return '';
+  }
+
+  let state = null;
+  let prevPhase = null;
+  let clockOffset = 0;
+  let voteKey = null;
+
+  // ---------- Hilfsfunktionen ----------
+
+  function el(tag, props = {}, ...children) {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(props)) {
+      if (k === 'class') node.className = v;
+      else if (k === 'dataset') Object.assign(node.dataset, v);
+      else if (k in node) node[k] = v;
+      else node.setAttribute(k, v);
+    }
+    for (const c of children) if (c != null) node.append(c);
+    return node;
+  }
+
+  let toastTimer = null;
+  function toast(msg) {
+    const t = $('#toast');
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (t.hidden = true), 3200);
+  }
+
+  function showView(id) {
+    for (const v of document.querySelectorAll('.view')) v.hidden = v.id !== id;
+  }
+
+  const session = {
+    get() {
+      try { return JSON.parse(sessionStorage.getItem('gf-session')); } catch { return null; }
+    },
+    set(s) { sessionStorage.setItem('gf-session', JSON.stringify(s)); },
+    clear() { sessionStorage.removeItem('gf-session'); },
+  };
+
+  function setUrlCode(code) {
+    const url = new URL(location.href);
+    if (code) url.searchParams.set('lobby', code);
+    else url.searchParams.delete('lobby');
+    history.replaceState(null, '', url);
+  }
+
+  // ---------- Google Maps laden ----------
+
+  let mapsError = null;
+  const mapsReady = new Promise((resolve, reject) => {
+    window.__gfMapsReady = resolve;
+    window.gm_authFailure = () => {
+      mapsError = 'Google Maps hat den API-Key abgelehnt. Prüfe GOOGLE_MAPS_API_KEY in der .env-Datei und ob die „Maps JavaScript API“ aktiviert ist.';
+      showMapsError();
+    };
+    fetch('/config')
+      .then((r) => r.json())
+      .then((cfg) => {
+        const s = document.createElement('script');
+        const key = cfg.mapsKey ? `key=${encodeURIComponent(cfg.mapsKey)}&` : '';
+        s.src = `https://maps.googleapis.com/maps/api/js?${key}v=weekly&loading=async&callback=__gfMapsReady`;
+        s.async = true;
+        s.onerror = () => reject(new Error('load'));
+        document.head.append(s);
+      })
+      .catch(reject);
+  });
+  mapsReady.catch(() => {
+    mapsError = 'Google Maps konnte nicht geladen werden. Prüfe deine Internetverbindung und lade die Seite neu.';
+    showMapsError();
+  });
+
+  function showMapsError() {
+    const box = $('#maps-error');
+    box.textContent = mapsError;
+    box.hidden = !mapsError;
+  }
+
+  // ---------- Suchphase: Street View + Karte ----------
+
+  let playPano = null;
+  let playMap = null;
+  let coverageLayer = null;
+  let svService = null;
+
+  function ensurePlayMaps() {
+    if (playMap) return;
+    svService = new google.maps.StreetViewService();
+    playMap = new google.maps.Map($('#pano'), {
+      center: { lat: 48, lng: 10 },
+      zoom: 4,
+      minZoom: 2,
+      disableDefaultUI: true,
+      zoomControl: true,
+      streetViewControl: true, // das Männchen zum Ablegen auf der Karte
+      gestureHandling: 'greedy',
+      clickableIcons: false,
+    });
+    // Street View der Karte: öffnet sich, sobald das Männchen abgelegt wird
+    playPano = playMap.getStreetView();
+    playPano.setOptions({
+      addressControl: false,
+      fullscreenControl: false,
+      motionTracking: false,
+      motionTrackingControl: false,
+      enableCloseButton: false, // eigener „Zur Karte“-Button
+      zoomControl: false,
+      panControl: false,
+    });
+    coverageLayer = new google.maps.StreetViewCoverageLayer();
+    coverageLayer.setMap($('#toggle-coverage').checked ? playMap : null);
+    playPano.addListener('visible_changed', () => state && state.phase === 'playing' && render());
+    playPano.addListener('visible_changed', checkCountryHere);
+    playPano.addListener('position_changed', checkCountryHere);
+  }
+
+  // Länderregel: Street View in einem nicht erlaubten Land wird sofort wieder geschlossen.
+  // Geprüft wird beim Betreten und danach alle ~500 m (z. B. beim Überqueren einer Grenze).
+  let lastChecked = null;
+  let checkSeq = 0;
+
+  function distanceMeters(a, b) {
+    const rad = Math.PI / 180;
+    const dLat = (b.lat - a.lat) * rad;
+    const dLng = (b.lng - a.lng) * rad * Math.cos(((a.lat + b.lat) / 2) * rad);
+    return Math.sqrt(dLat * dLat + dLng * dLng) * 6371000;
+  }
+
+  function checkCountryHere() {
+    if (!state || state.phase !== 'playing' || state.settings.countryMode === 'all') return;
+    if (!playPano.getVisible()) {
+      lastChecked = null;
+      return;
+    }
+    const p = playPano.getPosition();
+    if (!p) return;
+    const here = { lat: p.lat(), lng: p.lng() };
+    if (lastChecked && distanceMeters(lastChecked, here) < 500) return;
+    lastChecked = here;
+    const seq = ++checkSeq;
+    socket.emit('country:check', here, (res) => {
+      if (seq !== checkSeq || !res || res.allowed !== false || !playPano.getVisible()) return;
+      playPano.setVisible(false);
+      toast(`${res.name} ist in dieser Runde nicht erlaubt – setze das Männchen woanders ab.`);
+    });
+  }
+
+  function showMapAt(pos, zoom) {
+    playPano.setVisible(false);
+    playMap.setCenter(pos);
+    playMap.setZoom(zoom);
+  }
+
+  function enterPlay() {
+    mapsReady.then(() => {
+      if (!state || state.phase !== 'playing') return;
+      ensurePlayMaps();
+      playPano.setVisible(false); // jede Runde beginnt auf der Karte
+      render();
+    }).catch(() => {});
+  }
+
+  function captureScene(termId) {
+    if (!playPano || !playPano.getVisible() || !playPano.getPano() || !playPano.getPosition()) {
+      return toast('Setze zuerst das Männchen auf die Karte.');
+    }
+    const pov = playPano.getPov();
+    const pos = playPano.getPosition();
+    const view = {
+      pano: playPano.getPano(),
+      heading: pov.heading,
+      pitch: pov.pitch,
+      zoom: playPano.getZoom() || 0,
+      lat: pos.lat(),
+      lng: pos.lng(),
+    };
+    const term = state.terms.find((t) => t.id === termId);
+    if (state.settings.countryMode !== 'all') toast('Land wird geprüft …');
+    socket.emit('capture:save', { termId, view }, (res) => {
+      if (res && res.error) return toast(res.error);
+      toast(`Gespeichert: ${term ? term.text : ''}`);
+    });
+  }
+
+  // ---------- Abstimmung: Street View ----------
+
+  let votePano = null;
+
+  function showVoteView(view) {
+    if (!votePano) {
+      svService = svService || new google.maps.StreetViewService();
+      votePano = new google.maps.StreetViewPanorama($('#vote-pano'), {
+        addressControl: false,
+        fullscreenControl: false,
+        motionTracking: false,
+        motionTrackingControl: false,
+        enableCloseButton: false,
+        zoomControl: false,
+        panControl: false,
+      });
+    }
+    const apply = (panoId) => {
+      votePano.setPano(panoId);
+      votePano.setPov({ heading: view.heading, pitch: view.pitch });
+      votePano.setZoom(view.zoom);
+      votePano.setVisible(true);
+    };
+    // Falls die Panorama-ID nicht mehr gültig ist, über die Koordinaten suchen
+    svService.getPanorama({ pano: view.pano })
+      .then(() => apply(view.pano))
+      .catch(() => svService.getPanorama({ location: { lat: view.lat, lng: view.lng }, radius: 50 })
+        .then(({ data }) => apply(data.location.pano))
+        .catch(() => toast('Diese Szene konnte nicht geladen werden.')));
+  }
+
+  // ---------- Rendering ----------
+
+  function render() {
+    if (!state) {
+      showView('view-home');
+      return;
+    }
+    const views = { lobby: 'view-lobby', playing: 'view-play', voting: 'view-vote', results: 'view-results' };
+    showView(views[state.phase]);
+    if (state.phase === 'lobby') renderLobby();
+    if (state.phase === 'playing') renderPlay();
+    if (state.phase === 'voting') renderVote();
+    if (state.phase === 'results') renderResults();
+  }
+
+  function playerRow(p) {
+    return el('li', { class: p.connected ? '' : 'offline' },
+      el('span', { class: 'name', textContent: p.name }),
+      p.id === state.you.id ? el('span', { class: 'tag you', textContent: 'Du' }) : null,
+      p.isHost ? el('span', { class: 'tag', textContent: 'Host' }) : null,
+      p.connected ? null : el('span', { class: 'muted', textContent: 'offline' }),
+      state.you.isHost && p.id !== state.you.id && p.connected
+        ? el('button', { class: 'btn small ghost', title: 'Host-Rolle übergeben', textContent: 'Zum Host', dataset: { host: p.id } }) : null,
+      state.you.isHost && p.id !== state.you.id && state.phase === 'lobby'
+        ? el('button', { class: 'x-btn', title: 'Aus der Lobby entfernen', textContent: '×', dataset: { kick: p.id } }) : null);
+  }
+
+  function renderLobby() {
+    const s = state;
+    $('#lobby-code').textContent = s.code;
+    $('#player-count').textContent = s.players.length;
+    $('#player-list').replaceChildren(...s.players.map(playerRow));
+
+    const sel = $('#set-minutes');
+    sel.hidden = !s.you.isHost;
+    if (document.activeElement !== sel) sel.value = String(s.settings.minutes);
+    $('#set-minutes-text').hidden = s.you.isHost;
+    $('#set-minutes-text').textContent = s.settings.minutes === 1 ? '1 Minute' : `${s.settings.minutes} Minuten`;
+
+    $('#btn-start').hidden = !s.you.isHost;
+    $('#btn-start').disabled = s.terms.length === 0;
+    const host = s.players.find((p) => p.isHost);
+    $('#lobby-hint').textContent = s.you.isHost
+      ? (s.terms.length === 0 ? 'Legt mindestens einen Begriff fest.' : '')
+      : `Warte, bis ${host ? host.name : 'der Host'} die Runde startet …`;
+
+    $('#term-count').textContent = s.terms.length;
+    $('#term-empty').hidden = s.terms.length > 0;
+    $('#term-intro').textContent = s.you.isHost
+      ? 'Du legst die Begriffe fest. Vorschläge der anderen kannst du übernehmen oder ablehnen.'
+      : 'Schlage Begriffe vor – der Host entscheidet, welche in die Runde kommen.';
+    $('#term-submit').textContent = s.you.isHost ? 'Hinzufügen' : 'Vorschlagen';
+    $('#term-list').replaceChildren(...s.terms.map((t) =>
+      el('li', { class: s.you.isHost ? '' : 'fixed' },
+        el('span', { textContent: t.text }),
+        s.you.isHost ? el('button', { class: 'x-btn', title: 'Entfernen', textContent: '×', dataset: { remove: t.id } }) : null)));
+
+    $('#suggest-box').hidden = s.suggestions.length === 0;
+    $('#suggest-count').textContent = s.suggestions.length;
+    $('#suggest-list').replaceChildren(...s.suggestions.map((t) =>
+      el('li', {},
+        el('span', { class: 'what' },
+          el('span', { textContent: t.text }),
+          el('span', { class: 'muted', textContent: ` – von ${t.by === s.you.id ? 'dir' : t.byName}` })),
+        s.you.isHost ? el('button', { class: 'btn small', textContent: 'Übernehmen', dataset: { accept: t.id } }) : null,
+        s.you.isHost || t.by === s.you.id
+          ? el('button', { class: 'x-btn', title: s.you.isHost ? 'Ablehnen' : 'Zurückziehen', textContent: '×', dataset: { reject: t.id } }) : null)));
+
+    // Länderregel
+    const { countryMode, countries } = s.settings;
+    const modeSel = $('#set-country-mode');
+    modeSel.hidden = !s.you.isHost;
+    if (document.activeElement !== modeSel) modeSel.value = countryMode;
+    $('#set-country-text').hidden = s.you.isHost;
+    $('#set-country-text').textContent = { all: 'Alle Länder', allow: 'Nur bestimmte Länder', block: 'Länder ausgeschlossen' }[countryMode];
+    $('#country-box').hidden = countryMode === 'all';
+    $('#country-hint').hidden = !s.you.isHost || countryMode !== 'all';
+    $('#country-form').hidden = !s.you.isHost;
+    $('#country-empty').hidden = countries.length > 0;
+    $('#country-empty').textContent = countryMode === 'allow' ? 'Noch kein Land erlaubt.' : 'Noch kein Land ausgeschlossen.';
+    $('#country-list').replaceChildren(...countries
+      .map((code) => ({ code, name: countryName(code) }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'de'))
+      .map((c) => el('li', { class: s.you.isHost ? '' : 'fixed' },
+        el('span', { textContent: c.name }),
+        s.you.isHost ? el('button', { class: 'x-btn', title: 'Entfernen', textContent: '×', dataset: { country: c.code } }) : null)));
+    if (s.you.isHost && countryMode === 'allow' && countries.length === 0) {
+      $('#btn-start').disabled = true;
+      $('#lobby-hint').textContent = 'Wähle mindestens ein erlaubtes Land aus.';
+    }
+  }
+
+  function renderPlay() {
+    const s = state;
+    const caps = s.myCaptures || {};
+    const mine = new Set(Object.keys(caps));
+
+    $('#found-count').textContent = `${mine.size}/${s.terms.length}`;
+    $('#play-terms').replaceChildren(...s.terms.map((t) => {
+      const found = mine.has(t.id);
+      const cls = `term-btn${found ? ' found' : ''}`;
+      return el('li', {},
+        el('button', { class: cls, dataset: { term: t.id } },
+          el('span', { class: 'check', textContent: found ? '✓' : '' }),
+          el('span', { textContent: t.text }),
+          found && caps[t.id] ? el('span', { class: 'country', textContent: caps[t.id] }) : null));
+    }));
+
+    const inStreetView = !!(playPano && playPano.getVisible());
+    $('#btn-to-map').hidden = !inStreetView;
+    $('#play-hint').textContent = inStreetView
+      ? 'Klicke links auf einen Begriff, um diese Ansicht dafür zu speichern. Ein zweiter Klick entfernt den Fund wieder.'
+      : 'Ziehe das Männchen (unten rechts) auf die Karte, um Street View zu öffnen.';
+    $('#play-terms').classList.toggle('armed', inStreetView);
+
+    $('#play-players').replaceChildren(...s.players.filter((p) => p.id !== s.you.id).map((p) =>
+      el('div', { class: p.done ? 'done' : '' },
+        el('span', { textContent: p.name + (p.connected ? '' : ' (offline)') }),
+        el('span', { textContent: p.done ? 'fertig' : `${p.found}/${s.terms.length}` }))));
+
+    const me = s.players.find((p) => p.id === s.you.id);
+    $('#btn-done').textContent = me && me.done ? 'Doch weitersuchen' : 'Ich bin fertig';
+    $('#btn-done').classList.toggle('primary', !!(me && me.done));
+    $('#btn-end').hidden = !s.you.isHost;
+    const rule = countryRuleText();
+    $('#play-rule').textContent = rule;
+    $('#play-rule').hidden = !rule;
+    $('#btn-random').hidden = !START_SPOTS.some((spot) => countryAllowed(spot[2]));
+    showMapsError();
+    updateTimer();
+  }
+
+  function renderVote() {
+    const v = state.voting;
+    const own = v.playerId === state.you.id;
+    $('#vote-progress').textContent = `${v.index + 1} / ${v.total}`;
+    $('#vote-term').textContent = v.term;
+    $('#vote-player').textContent = (own ? `${v.playerName} (Du)` : v.playerName) + (v.view.country ? ` · ${v.view.country}` : '');
+    $('#vote-bonus').hidden = !v.bonus;
+    $('#btn-bonus').hidden = !state.you.isHost || own;
+    $('#btn-bonus').classList.toggle('active', v.bonus);
+    $('#btn-bonus').textContent = v.bonus ? '★ Extrapunkt zurücknehmen' : '★ Extrapunkt geben';
+    $('#vote-yes').textContent = v.yes;
+    $('#vote-no').textContent = v.no;
+    $('#btn-yes').disabled = own;
+    $('#btn-no').disabled = own;
+    $('#btn-yes').classList.toggle('active', v.myVote === true);
+    $('#btn-no').classList.toggle('active', v.myVote === false);
+
+    const cast = v.yes + v.no;
+    let status;
+    if (own) status = `Dein Fund – die anderen stimmen ab (${cast}/${v.eligible}).`;
+    else if (v.myVote === null) status = `Zeigt das Bild „${v.term}“? (${cast}/${v.eligible} Stimmen)`;
+    else status = `Stimme abgegeben (${cast}/${v.eligible}).`;
+    if (v.eligible > 0 && cast >= v.eligible) status = 'Alle haben abgestimmt – gleich geht es weiter …';
+    if (v.eligible === 0) status = 'Niemand kann abstimmen – der Fund zählt.';
+    $('#vote-status').textContent = status;
+    $('#btn-next').hidden = !state.you.isHost;
+    $('#btn-next').textContent = v.index + 1 >= v.total ? 'Zum Ergebnis' : 'Weiter';
+
+    const key = `${state.round}:${v.index}`;
+    if (key !== voteKey) {
+      voteKey = key;
+      mapsReady.then(() => showVoteView(v.view)).catch(() => toast(mapsError || 'Google Maps fehlt.'));
+    }
+  }
+
+  function mapsLink(view) {
+    const q = new URLSearchParams({
+      api: '1', map_action: 'pano', pano: view.pano,
+      viewpoint: `${view.lat},${view.lng}`,
+      heading: view.heading.toFixed(1), pitch: view.pitch.toFixed(1),
+    });
+    return `https://www.google.com/maps/@?${q}`;
+  }
+
+  function renderResults() {
+    const s = state;
+    const ranked = [...s.players].sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+    const top = ranked.length ? ranked[0].score : 0;
+    let place = 0;
+    let lastScore = null;
+    $('#ranking').replaceChildren(...ranked.map((p, i) => {
+      if (p.score !== lastScore) { place = i + 1; lastScore = p.score; }
+      return el('li', { class: p.score === top && top > 0 ? 'first' : '' },
+        el('span', { class: 'place', textContent: `${place}.` }),
+        el('span', { class: 'name', textContent: p.name + (p.id === s.you.id ? ' (Du)' : '') }),
+        el('span', { class: 'points', title: `${p.found} eingereicht, ${p.score} nach Abstimmung`, textContent: `${p.score} ${p.score === 1 ? 'Punkt' : 'Punkte'}` }),
+        el('span', { class: 'submitted', textContent: `${p.found} eingereicht` }));
+    }));
+
+    // Funde nach Begriff gruppiert, mit Anzahl der Spieler, die ihn eingereicht haben
+    $('#result-empty').hidden = s.terms.length > 0;
+    const rows = [];
+    for (const t of s.terms) {
+      const items = s.results.filter((r) => r.termId === t.id);
+      rows.push(el('li', { class: 'term-head' },
+        el('strong', { textContent: t.text }),
+        el('span', { class: 'muted', textContent: items.length ? `${items.length} von ${s.players.length} eingereicht` : 'von niemandem gefunden' })));
+      for (const r of items) {
+        rows.push(el('li', {},
+          el('span', { class: `verdict ${r.accepted ? 'ok' : 'bad'}`, textContent: r.accepted ? '✓' : '✗', title: r.accepted ? 'Zählt' : 'Zählt nicht' }),
+          el('span', { class: 'what' },
+            el('span', { textContent: r.playerName }),
+            el('span', { class: 'muted', textContent: ` · ${r.yes} dafür, ${r.no} dagegen${r.bonus ? ' · ★ Extrapunkt' : ''}${r.view && r.view.country ? ` · ${r.view.country}` : ''}` })),
+          r.view ? el('a', { href: mapsLink(r.view), target: '_blank', rel: 'noopener', textContent: 'Ansehen' }) : null));
+      }
+    }
+    $('#result-items').replaceChildren(...rows);
+
+    $('#btn-restart').hidden = !s.you.isHost;
+    const host = s.players.find((p) => p.isHost);
+    $('#results-hint').textContent = s.you.isHost ? '' : `${host ? host.name : 'Der Host'} kann eine neue Runde starten.`;
+  }
+
+  function updateTimer() {
+    if (!state || state.phase !== 'playing' || !state.endsAt) return;
+    const left = Math.max(0, Math.ceil((state.endsAt - (Date.now() + clockOffset)) / 1000));
+    const t = $('#timer');
+    t.textContent = `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}`;
+    t.classList.toggle('low', left <= 30);
+  }
+  setInterval(updateTimer, 250);
+
+  // ---------- Socket ----------
+
+  socket.on('state', (s) => {
+    clockOffset = s.serverNow - Date.now();
+    state = s;
+    if (s.phase === 'playing' && prevPhase !== 'playing') enterPlay();
+    if (s.phase === 'voting' && prevPhase === 'playing') toast('Runde vorbei! Jetzt wird abgestimmt.');
+    if (s.phase !== 'voting') voteKey = null;
+    prevPhase = s.phase;
+    render();
+  });
+
+  socket.on('connect', () => {
+    const sess = session.get();
+    if (!sess) return;
+    socket.emit('lobby:join', sess, (res) => {
+      if (res.error) {
+        session.clear();
+        setUrlCode(null);
+        state = null;
+        prevPhase = null;
+        render();
+        toast(res.error);
+      }
+    });
+  });
+
+  socket.on('kicked', (info) => {
+    const byHost = info && info.reason === 'host';
+    session.clear();
+    setUrlCode(null);
+    state = null;
+    prevPhase = null;
+    render();
+    toast(byHost ? 'Der Host hat dich aus der Lobby entfernt.' : 'Du hast diese Lobby in einem anderen Tab geöffnet.');
+  });
+
+  function joined(res, name) {
+    const err = $('#home-error');
+    if (res.error) {
+      err.textContent = res.error;
+      err.hidden = false;
+      return;
+    }
+    err.hidden = true;
+    session.set({ code: res.code, playerId: res.playerId, name });
+    setUrlCode(res.code);
+  }
+
+  function readName() {
+    const name = $('#home-name').value.trim();
+    if (!name) {
+      $('#home-error').textContent = 'Bitte gib einen Namen ein.';
+      $('#home-error').hidden = false;
+      $('#home-name').focus();
+      return null;
+    }
+    localStorage.setItem('gf-name', name);
+    return name;
+  }
+
+  function leave() {
+    socket.emit('lobby:leave');
+    session.clear();
+    setUrlCode(null);
+    state = null;
+    prevPhase = null;
+    render();
+  }
+
+  // ---------- Events ----------
+
+  $('#btn-create').addEventListener('click', () => {
+    const name = readName();
+    if (name) socket.emit('lobby:create', { name }, (res) => joined(res, name));
+  });
+
+  $('#join-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const name = readName();
+    const code = $('#home-code').value.trim().toUpperCase();
+    if (!name) return;
+    if (!code) {
+      $('#home-error').textContent = 'Bitte gib einen Lobby-Code ein.';
+      $('#home-error').hidden = false;
+      return;
+    }
+    socket.emit('lobby:join', { code, name }, (res) => joined(res, name));
+  });
+
+  $('#btn-leave').addEventListener('click', leave);
+  $('#btn-leave2').addEventListener('click', leave);
+
+  $('#btn-copy').addEventListener('click', () => {
+    const url = `${location.origin}/?lobby=${state.code}`;
+    (navigator.clipboard ? navigator.clipboard.writeText(url) : Promise.reject())
+      .then(() => toast('Einladungslink kopiert.'))
+      .catch(() => window.prompt('Einladungslink:', url));
+  });
+
+  function addTerm(text) {
+    socket.emit('term:add', { text }, (res) => {
+      if (res && res.error) toast(res.error);
+      else if (res && res.suggested) toast('Vorschlag gesendet.');
+    });
+  }
+
+  $('#suggest-list').addEventListener('click', (e) => {
+    const { accept, reject } = e.target.dataset;
+    if (accept) socket.emit('suggestion:accept', { id: accept }, (res) => res && res.error && toast(res.error));
+    if (reject) socket.emit('suggestion:remove', { id: reject });
+  });
+
+  $('#set-country-mode').addEventListener('change', (e) => {
+    socket.emit('settings:update', { countryMode: e.target.value });
+  });
+
+  // Eigene Auswahlliste für Länder: zeigt beim Tippen (oder Fokus) passende, noch nicht gewählte Länder
+  function countryMatches() {
+    const q = $('#country-input').value.trim().toLowerCase();
+    const free = COUNTRIES.filter((c) => !state.settings.countries.includes(c.code));
+    if (!q) return free;
+    const starts = free.filter((c) => c.name.toLowerCase().startsWith(q));
+    const contains = free.filter((c) => !c.name.toLowerCase().startsWith(q) && c.name.toLowerCase().includes(q));
+    return [...starts, ...contains];
+  }
+
+  function renderCountryOptions() {
+    const box = $('#country-options');
+    const hits = countryMatches();
+    box.replaceChildren(...(hits.length
+      ? hits.map((c) => el('li', { textContent: c.name, dataset: { add: c.code } }))
+      : [el('li', { class: 'none', textContent: 'Kein passendes Land' })]));
+    box.hidden = false;
+  }
+
+  function addCountry(code) {
+    socket.emit('settings:update', { countries: [...state.settings.countries, code] });
+    $('#country-input').value = '';
+    $('#country-options').hidden = true;
+  }
+
+  $('#country-input').addEventListener('focus', renderCountryOptions);
+  $('#country-input').addEventListener('click', renderCountryOptions);
+  $('#country-input').addEventListener('input', renderCountryOptions);
+  $('#country-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') $('#country-options').hidden = true;
+  });
+  // mousedown statt click, damit die Auswahl vor dem Schließen durch den Fokusverlust ankommt
+  $('#country-options').addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    if (e.target.dataset.add) addCountry(e.target.dataset.add);
+  });
+  $('#country-input').addEventListener('blur', () => ($('#country-options').hidden = true));
+
+  $('#country-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const hits = countryMatches();
+    if (!$('#country-input').value.trim()) return;
+    if (!hits.length) return toast('Land nicht gefunden.');
+    addCountry(hits[0].code); // Enter übernimmt den ersten Treffer
+  });
+
+  $('#country-list').addEventListener('click', (e) => {
+    const code = e.target.dataset.country;
+    if (code) socket.emit('settings:update', { countries: state.settings.countries.filter((x) => x !== code) });
+  });
+
+  $('#term-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const input = $('#term-input');
+    if (input.value.trim()) addTerm(input.value);
+    input.value = '';
+    input.focus();
+  });
+
+  $('#btn-suggest').addEventListener('click', () => {
+    const have = new Set([...state.terms, ...state.suggestions].map((t) => t.text.toLowerCase()));
+    const free = SUGGESTIONS.filter((x) => !have.has(x.toLowerCase()));
+    if (!free.length) return toast('Keine Vorschläge mehr übrig.');
+    addTerm(free[Math.floor(Math.random() * free.length)]);
+  });
+
+  $('#term-list').addEventListener('click', (e) => {
+    const id = e.target.dataset.remove;
+    if (id) socket.emit('term:remove', { id });
+  });
+
+  $('#set-minutes').addEventListener('change', (e) => {
+    socket.emit('settings:update', { minutes: Number(e.target.value) });
+  });
+
+  $('#btn-start').addEventListener('click', () => {
+    socket.emit('game:start', {}, (res) => res && res.error && toast(res.error));
+  });
+
+  $('#play-terms').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-term]');
+    if (!btn) return;
+    if (btn.classList.contains('found')) {
+      socket.emit('capture:remove', { termId: btn.dataset.term });
+      return toast('Fund entfernt.');
+    }
+    captureScene(btn.dataset.term);
+  });
+
+  $('#btn-done').addEventListener('click', () => {
+    const me = state.players.find((p) => p.id === state.you.id);
+    socket.emit('player:done', { done: !(me && me.done) });
+  });
+
+  $('#btn-end').addEventListener('click', () => {
+    if (window.confirm('Runde jetzt für alle beenden und zur Abstimmung gehen?')) socket.emit('game:end');
+  });
+
+  $('#btn-random').addEventListener('click', () => {
+    if (!playMap) return;
+    const spots = START_SPOTS.filter((spot) => countryAllowed(spot[2]));
+    if (!spots.length) return;
+    const [lat, lng] = spots[Math.floor(Math.random() * spots.length)];
+    showMapAt({ lat, lng }, 14);
+  });
+
+  $('#toggle-coverage').addEventListener('change', (e) => {
+    if (coverageLayer) coverageLayer.setMap(e.target.checked ? playMap : null);
+  });
+
+  $('#btn-collapse').addEventListener('click', () => {
+    const collapsed = $('#view-play').classList.toggle('collapsed');
+    $('#btn-collapse').textContent = collapsed ? '›' : '‹';
+    $('#btn-collapse').title = collapsed ? 'Begriffe einblenden' : 'Begriffe ausblenden';
+  });
+
+  $('#btn-to-map').addEventListener('click', () => playPano && playPano.setVisible(false));
+
+  $('#btn-yes').addEventListener('click', () => socket.emit('vote:cast', { accept: true }));
+  $('#btn-no').addEventListener('click', () => socket.emit('vote:cast', { accept: false }));
+  $('#btn-bonus').addEventListener('click', () => socket.emit('vote:bonus', { on: !state.voting.bonus }));
+  for (const id of ['#player-list']) {
+    $(id).addEventListener('click', (e) => {
+      if (e.target.dataset.kick) socket.emit('player:kick', { id: e.target.dataset.kick });
+      if (e.target.dataset.host) socket.emit('host:transfer', { id: e.target.dataset.host });
+    });
+  }
+  $('#btn-next').addEventListener('click', () => socket.emit('vote:next'));
+  $('#btn-reset-view').addEventListener('click', () => {
+    if (state && state.voting && votePano) showVoteView(state.voting.view);
+  });
+  $('#btn-restart').addEventListener('click', () => socket.emit('game:restart'));
+
+  // ---------- Start ----------
+
+  $('#home-name').value = localStorage.getItem('gf-name') || '';
+  const urlCode = new URL(location.href).searchParams.get('lobby');
+  if (urlCode) $('#home-code').value = urlCode.toUpperCase();
+  render();
+})();

@@ -1,0 +1,634 @@
+const express = require('express');
+const http = require('http');
+const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+const { Server } = require('socket.io');
+
+// --- .env laden (ohne zusätzliche Abhängigkeit) ---
+const envFile = path.join(__dirname, '.env');
+if (fs.existsSync(envFile)) {
+  for (const line of fs.readFileSync(envFile, 'utf8').split(/\r?\n/)) {
+    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/i);
+    if (m && !line.trim().startsWith('#') && process.env[m[1]] === undefined) {
+      process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
+    }
+  }
+}
+
+const PORT = Number(process.env.PORT) || 3000;
+const MAPS_KEY = process.env.GOOGLE_MAPS_API_KEY || '';
+
+const MAX_PLAYERS = 12;
+const MAX_TERMS = 30;
+const GRACE_MS = 15000; // Zeit zum Wiederverbinden (z. B. Seite neu laden)
+const AUTO_ADVANCE_MS = 2500; // Pause, nachdem alle abgestimmt haben
+const EMPTY_LOBBY_TTL_MS = 10 * 60 * 1000;
+
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server);
+
+app.get('/config', (req, res) => res.json({ mapsKey: MAPS_KEY }));
+app.use(express.static(path.join(__dirname, 'public')));
+
+/** @type {Map<string, any>} */
+const lobbies = new Map();
+
+const newId = () => crypto.randomBytes(8).toString('hex');
+
+function newCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let code;
+  do {
+    code = Array.from(crypto.randomBytes(5), (b) => chars[b % chars.length]).join('');
+  } while (lobbies.has(code));
+  return code;
+}
+
+function cleanName(name) {
+  return String(name || '').replace(/\s+/g, ' ').trim().slice(0, 20);
+}
+
+function createLobby() {
+  const lobby = {
+    code: newCode(),
+    hostId: null,
+    phase: 'lobby', // lobby | playing | voting | results
+    round: 0,
+    players: new Map(),
+    terms: [],
+    suggestions: [], // Vorschläge der Mitspieler, die der Host übernehmen oder ablehnen kann
+    // countryMode: all | allow (nur diese Länder) | block (diese Länder nicht); countries: ISO-Codes
+    settings: { minutes: 10, countryMode: 'all', countries: [] },
+    endsAt: null,
+    roundTimer: null,
+    captures: {}, // playerId -> termId -> view
+    voting: null, // { queue, index, votes, results, autoTimer }
+    emptySince: null,
+  };
+  lobbies.set(lobby.code, lobby);
+  return lobby;
+}
+
+function addPlayer(lobby, name) {
+  const player = { id: newId(), name, socketId: null, connected: true, done: false, graceTimer: null };
+  lobby.players.set(player.id, player);
+  if (!lobby.hostId) lobby.hostId = player.id;
+  return player;
+}
+
+function scores(lobby) {
+  const result = {};
+  for (const p of lobby.players.values()) result[p.id] = 0;
+  if (lobby.voting) {
+    for (const r of lobby.voting.results) {
+      if (r.accepted && result[r.playerId] !== undefined) result[r.playerId] += r.bonus ? 2 : 1;
+    }
+  }
+  return result;
+}
+
+function eligibleVoters(lobby) {
+  const current = lobby.voting.queue[lobby.voting.index];
+  return [...lobby.players.values()].filter((p) => p.connected && p.id !== current.playerId);
+}
+
+function stateFor(lobby, pid) {
+  const sc = scores(lobby);
+  const termText = (id) => (lobby.terms.find((t) => t.id === id) || {}).text || '?';
+  const playerName = (id) => (lobby.players.get(id) || {}).name || '?';
+
+  const state = {
+    code: lobby.code,
+    phase: lobby.phase,
+    round: lobby.round,
+    serverNow: Date.now(),
+    you: { id: pid, isHost: lobby.hostId === pid },
+    players: [...lobby.players.values()].map((p) => ({
+      id: p.id,
+      name: p.name,
+      connected: p.connected,
+      isHost: p.id === lobby.hostId,
+      done: p.done,
+      found: Object.keys(lobby.captures[p.id] || {}).length,
+      score: sc[p.id] || 0,
+    })),
+    terms: lobby.terms,
+    suggestions: lobby.suggestions.map((s) => ({ ...s, byName: playerName(s.by) })),
+    settings: lobby.settings,
+    endsAt: lobby.endsAt,
+  };
+
+  if (lobby.phase === 'playing') {
+    // termId -> Land (leer, solange noch nicht ermittelt)
+    state.myCaptures = Object.fromEntries(
+      Object.entries(lobby.captures[pid] || {}).map(([termId, view]) => [termId, view.country || '']));
+  }
+
+  if (lobby.phase === 'voting') {
+    const v = lobby.voting;
+    const cur = v.queue[v.index];
+    const votes = Object.values(v.votes);
+    state.voting = {
+      index: v.index,
+      total: v.queue.length,
+      termId: cur.termId,
+      term: termText(cur.termId),
+      playerId: cur.playerId,
+      playerName: playerName(cur.playerId),
+      view: lobby.captures[cur.playerId][cur.termId],
+      yes: votes.filter(Boolean).length,
+      no: votes.filter((x) => !x).length,
+      eligible: eligibleVoters(lobby).length,
+      myVote: v.votes[pid] === undefined ? null : v.votes[pid],
+      bonus: !!v.bonus,
+    };
+  }
+
+  if (lobby.phase === 'results') {
+    state.results = (lobby.voting ? lobby.voting.results : []).map((r) => ({
+      ...r,
+      term: termText(r.termId),
+      playerName: playerName(r.playerId),
+      view: (lobby.captures[r.playerId] || {})[r.termId] || null,
+    }));
+  }
+  return state;
+}
+
+function broadcast(lobby) {
+  for (const p of lobby.players.values()) {
+    if (p.connected && p.socketId) io.to(p.socketId).emit('state', stateFor(lobby, p.id));
+  }
+}
+
+// --- Land eines Ortes bestimmen (OpenStreetMap/Nominatim) ---
+
+const countryCache = new Map();
+let geoQueue = Promise.resolve();
+
+/** Liefert { code: 'DE', name: 'Deutschland' } oder null, wenn das Land nicht bestimmbar ist. */
+function lookupCountry(lat, lng) {
+  const key = `${lat.toFixed(3)},${lng.toFixed(3)}`;
+  if (countryCache.has(key)) return Promise.resolve(countryCache.get(key));
+  // Anfragen nacheinander und mit Abstand, um den Dienst nicht zu überlasten
+  const run = geoQueue.then(async () => {
+    if (countryCache.has(key)) return countryCache.get(key);
+    try {
+      const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=3&accept-language=de&lat=${lat}&lon=${lng}`;
+      const res = await fetch(url, {
+        headers: { 'User-Agent': 'Geofinder/1.0 (self-hosted game)' },
+        signal: AbortSignal.timeout(6000),
+      });
+      const data = await res.json();
+      const addr = data && data.address;
+      if (!addr || !addr.country_code) return null;
+      const found = { code: addr.country_code.toUpperCase(), name: addr.country || addr.country_code.toUpperCase() };
+      if (countryCache.size > 5000) countryCache.clear();
+      countryCache.set(key, found);
+      return found;
+    } catch {
+      return null;
+    }
+  });
+  geoQueue = run.then(() => new Promise((r) => setTimeout(r, 1000)));
+  return run;
+}
+
+// --- Spielablauf ---
+
+function startGame(lobby) {
+  lobby.phase = 'playing';
+  lobby.round++;
+  lobby.captures = {};
+  lobby.voting = null;
+  for (const p of lobby.players.values()) p.done = false;
+  lobby.endsAt = Date.now() + lobby.settings.minutes * 60 * 1000;
+  clearTimeout(lobby.roundTimer);
+  lobby.roundTimer = setTimeout(() => endRound(lobby), lobby.settings.minutes * 60 * 1000);
+}
+
+function endRound(lobby) {
+  if (lobby.phase !== 'playing') return;
+  clearTimeout(lobby.roundTimer);
+  lobby.roundTimer = null;
+  lobby.endsAt = null;
+
+  // Reihenfolge: Begriff für Begriff, darin Spieler für Spieler
+  const queue = [];
+  for (const term of lobby.terms) {
+    for (const p of lobby.players.values()) {
+      if (lobby.captures[p.id] && lobby.captures[p.id][term.id]) {
+        queue.push({ termId: term.id, playerId: p.id });
+      }
+    }
+  }
+  lobby.voting = { queue, index: 0, votes: {}, bonus: false, results: [], autoTimer: null };
+  lobby.phase = queue.length ? 'voting' : 'results';
+  broadcast(lobby);
+}
+
+function finalizeCurrentVote(lobby) {
+  if (lobby.phase !== 'voting') return;
+  const v = lobby.voting;
+  clearTimeout(v.autoTimer);
+  v.autoTimer = null;
+  const cur = v.queue[v.index];
+  const votes = Object.values(v.votes);
+  const yes = votes.filter(Boolean).length;
+  const no = votes.length - yes;
+  // Gleichstand zählt für den Finder. Ohne mögliche Abstimmende (Solo-Spiel) gilt der Fund.
+  const accepted = votes.length > 0 ? yes >= no : eligibleVoters(lobby).length === 0;
+  v.results.push({ termId: cur.termId, playerId: cur.playerId, yes, no, accepted, bonus: accepted && !!v.bonus });
+  v.index++;
+  v.votes = {};
+  v.bonus = false;
+  if (v.index >= v.queue.length) lobby.phase = 'results';
+  broadcast(lobby);
+}
+
+function checkAllVoted(lobby) {
+  if (lobby.phase !== 'voting') return;
+  const v = lobby.voting;
+  const voters = eligibleVoters(lobby);
+  if (voters.length > 0 && voters.every((p) => v.votes[p.id] !== undefined) && !v.autoTimer) {
+    const index = v.index;
+    v.autoTimer = setTimeout(() => {
+      v.autoTimer = null;
+      if (lobby.phase === 'voting' && lobby.voting === v && v.index === index) finalizeCurrentVote(lobby);
+    }, AUTO_ADVANCE_MS);
+  }
+}
+
+function checkAllDone(lobby) {
+  if (lobby.phase !== 'playing') return false;
+  const active = [...lobby.players.values()].filter((p) => p.connected);
+  if (active.length > 0 && active.every((p) => p.done)) {
+    endRound(lobby);
+    return true;
+  }
+  return false;
+}
+
+function transferHostIfNeeded(lobby) {
+  const host = lobby.players.get(lobby.hostId);
+  if (host && host.connected) return;
+  const next = [...lobby.players.values()].find((p) => p.connected);
+  if (next) lobby.hostId = next.id;
+}
+
+function handleGone(lobby, player) {
+  // Spieler ist endgültig weg (Grace abgelaufen oder aktiv verlassen)
+  if (lobby.phase === 'lobby') {
+    lobby.players.delete(player.id);
+    if (lobby.hostId === player.id) lobby.hostId = null;
+    const next = [...lobby.players.values()].find((p) => p.connected) || [...lobby.players.values()][0];
+    if (!lobby.hostId && next) lobby.hostId = next.id;
+  }
+  transferHostIfNeeded(lobby);
+  if (![...lobby.players.values()].some((p) => p.connected)) {
+    lobby.emptySince = lobby.emptySince || Date.now();
+  }
+  if (!checkAllDone(lobby)) {
+    checkAllVoted(lobby);
+    broadcast(lobby);
+  }
+}
+
+function deleteLobby(lobby) {
+  clearTimeout(lobby.roundTimer);
+  if (lobby.voting) clearTimeout(lobby.voting.autoTimer);
+  for (const p of lobby.players.values()) clearTimeout(p.graceTimer);
+  lobbies.delete(lobby.code);
+}
+
+setInterval(() => {
+  for (const lobby of lobbies.values()) {
+    const anyone = [...lobby.players.values()].some((p) => p.connected);
+    if (anyone) lobby.emptySince = null;
+    else if (!lobby.emptySince) lobby.emptySince = Date.now();
+    else if (Date.now() - lobby.emptySince > EMPTY_LOBBY_TTL_MS) deleteLobby(lobby);
+  }
+}, 60 * 1000).unref();
+
+// --- Sockets ---
+
+function validView(view) {
+  if (!view || typeof view !== 'object') return null;
+  const num = (x, min, max) => typeof x === 'number' && Number.isFinite(x) && x >= min && x <= max;
+  if (typeof view.pano !== 'string' || !view.pano || view.pano.length > 300) return null;
+  if (!num(view.heading, -3600, 3600) || !num(view.pitch, -90, 90) || !num(view.zoom, 0, 10)) return null;
+  if (!num(view.lat, -90, 90) || !num(view.lng, -180, 180)) return null;
+  return {
+    pano: view.pano,
+    heading: view.heading,
+    pitch: view.pitch,
+    zoom: view.zoom,
+    lat: view.lat,
+    lng: view.lng,
+    country: '',
+  };
+}
+
+io.on('connection', (socket) => {
+  const ctx = () => {
+    const lobby = lobbies.get(socket.data.code);
+    const player = lobby && lobby.players.get(socket.data.pid);
+    return lobby && player ? { lobby, player } : null;
+  };
+  const reply = (cb, payload) => typeof cb === 'function' && cb(payload);
+
+  function attach(lobby, player) {
+    clearTimeout(player.graceTimer);
+    player.graceTimer = null;
+    // Alte Verbindung desselben Spielers (z. B. zweiter Tab) lösen
+    if (player.socketId && player.socketId !== socket.id) {
+      const old = io.sockets.sockets.get(player.socketId);
+      if (old) {
+        old.data = {};
+        old.emit('kicked');
+      }
+    }
+    player.socketId = socket.id;
+    player.connected = true;
+    lobby.emptySince = null;
+    socket.data.code = lobby.code;
+    socket.data.pid = player.id;
+    if (!lobby.hostId) lobby.hostId = player.id;
+  }
+
+  socket.on('lobby:create', ({ name } = {}, cb) => {
+    name = cleanName(name);
+    if (!name) return reply(cb, { error: 'Bitte gib einen Namen ein.' });
+    const lobby = createLobby();
+    const player = addPlayer(lobby, name);
+    attach(lobby, player);
+    reply(cb, { code: lobby.code, playerId: player.id });
+    broadcast(lobby);
+  });
+
+  socket.on('lobby:join', ({ code, name, playerId } = {}, cb) => {
+    const lobby = lobbies.get(String(code || '').trim().toUpperCase());
+    if (!lobby) return reply(cb, { error: 'Diese Lobby gibt es nicht (mehr).' });
+
+    let player = playerId && lobby.players.get(playerId);
+    if (!player) {
+      name = cleanName(name);
+      if (!name) return reply(cb, { error: 'Bitte gib einen Namen ein.' });
+      if (lobby.phase !== 'lobby') return reply(cb, { error: 'In dieser Lobby läuft gerade eine Runde.' });
+      if (lobby.players.size >= MAX_PLAYERS) return reply(cb, { error: 'Die Lobby ist voll.' });
+      player = addPlayer(lobby, name);
+    }
+    attach(lobby, player);
+    reply(cb, { code: lobby.code, playerId: player.id });
+    broadcast(lobby);
+  });
+
+  socket.on('lobby:leave', () => {
+    const c = ctx();
+    socket.data = {};
+    if (!c) return;
+    c.player.connected = false;
+    c.player.socketId = null;
+    handleGone(c.lobby, c.player);
+  });
+
+  socket.on('player:kick', ({ id } = {}) => {
+    const c = ctx();
+    if (!c || c.lobby.phase !== 'lobby' || c.lobby.hostId !== c.player.id || id === c.player.id) return;
+    const target = c.lobby.players.get(id);
+    if (!target) return;
+    clearTimeout(target.graceTimer);
+    const s = target.socketId && io.sockets.sockets.get(target.socketId);
+    if (s) {
+      s.data = {};
+      s.emit('kicked', { reason: 'host' });
+    }
+    c.lobby.players.delete(id);
+    broadcast(c.lobby);
+  });
+
+  socket.on('host:transfer', ({ id } = {}) => {
+    const c = ctx();
+    if (!c || c.lobby.hostId !== c.player.id) return;
+    const target = c.lobby.players.get(id);
+    if (!target || !target.connected) return;
+    c.lobby.hostId = id;
+    broadcast(c.lobby);
+  });
+
+  socket.on('term:add', ({ text } = {}, cb) => {
+    const c = ctx();
+    if (!c || c.lobby.phase !== 'lobby') return;
+    text = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (!text) return;
+    // Der Host legt Begriffe direkt fest, alle anderen schlagen vor
+    const isHost = c.lobby.hostId === c.player.id;
+    const same = (t) => t.text.toLowerCase() === text.toLowerCase();
+    if (c.lobby.terms.some(same)) return reply(cb, { error: 'Diesen Begriff gibt es schon.' });
+    if (isHost) {
+      if (c.lobby.terms.length >= MAX_TERMS) return reply(cb, { error: `Maximal ${MAX_TERMS} Begriffe.` });
+      c.lobby.suggestions = c.lobby.suggestions.filter((t) => !same(t));
+      c.lobby.terms.push({ id: newId(), text, by: c.player.id });
+    } else {
+      if (c.lobby.suggestions.some(same)) return reply(cb, { error: 'Das wurde schon vorgeschlagen.' });
+      if (c.lobby.suggestions.length >= MAX_TERMS) return reply(cb, { error: `Maximal ${MAX_TERMS} offene Vorschläge.` });
+      c.lobby.suggestions.push({ id: newId(), text, by: c.player.id });
+    }
+    reply(cb, { suggested: !isHost });
+    broadcast(c.lobby);
+  });
+
+  socket.on('term:remove', ({ id } = {}) => {
+    const c = ctx();
+    if (!c || c.lobby.phase !== 'lobby') return;
+    const term = c.lobby.terms.find((t) => t.id === id);
+    if (!term) return;
+    if (c.lobby.hostId !== c.player.id) return;
+    c.lobby.terms = c.lobby.terms.filter((t) => t.id !== id);
+    broadcast(c.lobby);
+  });
+
+  socket.on('suggestion:accept', ({ id } = {}, cb) => {
+    const c = ctx();
+    if (!c || c.lobby.phase !== 'lobby' || c.lobby.hostId !== c.player.id) return;
+    const s = c.lobby.suggestions.find((t) => t.id === id);
+    if (!s) return;
+    if (c.lobby.terms.length >= MAX_TERMS) return reply(cb, { error: `Maximal ${MAX_TERMS} Begriffe.` });
+    c.lobby.suggestions = c.lobby.suggestions.filter((t) => t.id !== id);
+    c.lobby.terms.push(s);
+    broadcast(c.lobby);
+  });
+
+  // Ablehnen durch den Host oder Zurückziehen durch den Vorschlagenden
+  socket.on('suggestion:remove', ({ id } = {}) => {
+    const c = ctx();
+    if (!c || c.lobby.phase !== 'lobby') return;
+    const s = c.lobby.suggestions.find((t) => t.id === id);
+    if (!s || (c.lobby.hostId !== c.player.id && s.by !== c.player.id)) return;
+    c.lobby.suggestions = c.lobby.suggestions.filter((t) => t.id !== id);
+    broadcast(c.lobby);
+  });
+
+  socket.on('settings:update', ({ minutes, countryMode, countries } = {}) => {
+    const c = ctx();
+    if (!c || c.lobby.phase !== 'lobby' || c.lobby.hostId !== c.player.id) return;
+    const settings = c.lobby.settings;
+    if (minutes !== undefined) {
+      minutes = Math.round(Number(minutes));
+      if (Number.isFinite(minutes) && minutes >= 1 && minutes <= 60) settings.minutes = minutes;
+    }
+    if (['all', 'allow', 'block'].includes(countryMode)) settings.countryMode = countryMode;
+    if (Array.isArray(countries)) {
+      settings.countries = [...new Set(countries.filter((x) => typeof x === 'string' && /^[A-Z]{2}$/.test(x)))].slice(0, 260);
+    }
+    broadcast(c.lobby);
+  });
+
+  socket.on('game:start', (_ = {}, cb) => {
+    const c = ctx();
+    if (!c || c.lobby.phase !== 'lobby' || c.lobby.hostId !== c.player.id) return;
+    if (c.lobby.terms.length === 0) return reply(cb, { error: 'Legt zuerst mindestens einen Begriff fest.' });
+    if (c.lobby.settings.countryMode === 'allow' && c.lobby.settings.countries.length === 0) {
+      return reply(cb, { error: 'Wähle mindestens ein erlaubtes Land aus.' });
+    }
+    startGame(c.lobby);
+    broadcast(c.lobby);
+  });
+
+  socket.on('capture:save', async ({ termId, view } = {}, cb) => {
+    const c = ctx();
+    if (!c || c.lobby.phase !== 'playing') return reply(cb, { error: 'Die Runde ist vorbei.' });
+    if (!c.lobby.terms.some((t) => t.id === termId)) return;
+    const clean = validView(view);
+    if (!clean) return reply(cb, { error: 'Ansicht konnte nicht gespeichert werden.' });
+
+    const { lobby, player } = c;
+    const round = lobby.round;
+    const stillValid = () => lobby.phase === 'playing' && lobby.round === round;
+    const store = () => {
+      (lobby.captures[player.id] = lobby.captures[player.id] || {})[termId] = clean;
+      reply(cb, {});
+      broadcast(lobby);
+    };
+
+    const { countryMode, countries } = lobby.settings;
+    if (countryMode === 'all') {
+      // Ohne Länderregel sofort speichern, das Land wird nachgetragen
+      store();
+      lookupCountry(clean.lat, clean.lng).then((found) => {
+        if (found && stillValid() && (lobby.captures[player.id] || {})[termId] === clean) {
+          clean.country = found.name;
+          broadcast(lobby);
+        }
+      });
+      return;
+    }
+
+    // Mit Länderregel erst prüfen, dann speichern
+    const found = await lookupCountry(clean.lat, clean.lng);
+    if (!stillValid()) return reply(cb, { error: 'Die Runde ist vorbei.' });
+    if (!found) return reply(cb, { error: 'Das Land konnte nicht ermittelt werden – versuch es gleich noch einmal.' });
+    const listed = countries.includes(found.code);
+    if (countryMode === 'allow' ? !listed : listed) {
+      return reply(cb, { error: `${found.name} ist in dieser Runde nicht erlaubt.` });
+    }
+    clean.country = found.name;
+    store();
+  });
+
+  // Prüft, ob am aktuellen Street-View-Standort gespielt werden darf (für die Sperre beim Betreten)
+  socket.on('country:check', async ({ lat, lng } = {}, cb) => {
+    const c = ctx();
+    if (!c || c.lobby.phase !== 'playing' || c.lobby.settings.countryMode === 'all') return reply(cb, {});
+    const ok = (x, max) => typeof x === 'number' && Number.isFinite(x) && Math.abs(x) <= max;
+    if (!ok(lat, 90) || !ok(lng, 180)) return reply(cb, {});
+    const found = await lookupCountry(lat, lng);
+    if (!found) return reply(cb, {});
+    const { countryMode, countries } = c.lobby.settings;
+    const listed = countries.includes(found.code);
+    reply(cb, { name: found.name, allowed: countryMode === 'allow' ? listed : !listed });
+  });
+
+  socket.on('capture:remove', ({ termId } = {}) => {
+    const c = ctx();
+    if (!c || c.lobby.phase !== 'playing') return;
+    if (c.lobby.captures[c.player.id]) delete c.lobby.captures[c.player.id][termId];
+    broadcast(c.lobby);
+  });
+
+  socket.on('player:done', ({ done } = {}) => {
+    const c = ctx();
+    if (!c || c.lobby.phase !== 'playing') return;
+    c.player.done = !!done;
+    if (!checkAllDone(c.lobby)) broadcast(c.lobby);
+  });
+
+  socket.on('game:end', () => {
+    const c = ctx();
+    if (!c || c.lobby.phase !== 'playing' || c.lobby.hostId !== c.player.id) return;
+    endRound(c.lobby);
+  });
+
+  socket.on('vote:cast', ({ accept } = {}) => {
+    const c = ctx();
+    if (!c || c.lobby.phase !== 'voting') return;
+    const v = c.lobby.voting;
+    if (v.queue[v.index].playerId === c.player.id) return; // eigene Funde nicht bewerten
+    v.votes[c.player.id] = !!accept;
+    checkAllVoted(c.lobby);
+    broadcast(c.lobby);
+  });
+
+  // Host kann dem aktuellen Fund einen Extrapunkt geben (nicht dem eigenen)
+  socket.on('vote:bonus', ({ on } = {}) => {
+    const c = ctx();
+    if (!c || c.lobby.phase !== 'voting' || c.lobby.hostId !== c.player.id) return;
+    const v = c.lobby.voting;
+    if (v.queue[v.index].playerId === c.player.id) return;
+    v.bonus = !!on;
+    broadcast(c.lobby);
+  });
+
+  socket.on('vote:next', () => {
+    const c = ctx();
+    if (!c || c.lobby.phase !== 'voting' || c.lobby.hostId !== c.player.id) return;
+    finalizeCurrentVote(c.lobby);
+  });
+
+  socket.on('game:restart', () => {
+    const c = ctx();
+    if (!c || c.lobby.phase !== 'results' || c.lobby.hostId !== c.player.id) return;
+    const lobby = c.lobby;
+    lobby.phase = 'lobby';
+    lobby.captures = {};
+    lobby.voting = null;
+    // Wer nicht mehr verbunden ist, fliegt beim Zurückkehren in die Lobby raus
+    for (const p of [...lobby.players.values()]) {
+      p.done = false;
+      if (!p.connected) lobby.players.delete(p.id);
+    }
+    broadcast(lobby);
+  });
+
+  socket.on('disconnect', () => {
+    const c = ctx();
+    if (!c || c.player.socketId !== socket.id) return;
+    const { lobby, player } = c;
+    player.connected = false;
+    player.socketId = null;
+    broadcast(lobby);
+    player.graceTimer = setTimeout(() => {
+      player.graceTimer = null;
+      if (!player.connected && lobbies.get(lobby.code) === lobby) handleGone(lobby, player);
+    }, GRACE_MS);
+  });
+});
+
+server.listen(PORT, () => {
+  console.log(`Geofinder läuft auf http://localhost:${PORT}`);
+  if (!MAPS_KEY) {
+    console.log('Hinweis: Kein GOOGLE_MAPS_API_KEY gesetzt – Street View läuft nur im eingeschränkten Entwicklermodus.');
+  }
+});

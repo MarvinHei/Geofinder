@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Geofinder</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- Startseite -->
+  <main id="view-home" class="view centered">
+    <div class="card home-card">
+      <h1 class="logo"><span class="logo-pin"></span>Geofinder</h1>
+      <p class="muted">Einigt euch auf Begriffe, sucht sie auf Street View und stimmt gemeinsam über die Funde ab.</p>
+
+      <label for="home-name">Dein Name</label>
+      <input id="home-name" type="text" maxlength="20" placeholder="z. B. Marie" autocomplete="off">
+
+      <button id="btn-create" class="btn primary wide">Neue Lobby erstellen</button>
+
+      <div class="divider"><span>oder beitreten</span></div>
+
+      <form id="join-form" class="row">
+        <input id="home-code" type="text" maxlength="5" placeholder="CODE" autocomplete="off" class="code-input">
+        <button class="btn" type="submit">Beitreten</button>
+      </form>
+      <p id="home-error" class="error" hidden></p>
+    </div>
+  </main>
+
+  <!-- Lobby -->
+  <main id="view-lobby" class="view" hidden>
+    <header class="topbar">
+      <h1 class="logo small"><span class="logo-pin"></span>Geofinder</h1>
+      <div class="lobby-code">
+        <span class="muted">Lobby</span>
+        <strong id="lobby-code"></strong>
+        <button id="btn-copy" class="btn small">Einladungslink kopieren</button>
+      </div>
+      <button id="btn-leave" class="btn small ghost">Verlassen</button>
+    </header>
+
+    <div class="lobby-grid">
+      <section class="card">
+        <h2>Spieler <span id="player-count" class="badge"></span></h2>
+        <ul id="player-list" class="player-list"></ul>
+
+        <h2>Einstellungen</h2>
+        <div class="setting">
+          <label for="set-minutes">Zeitlimit</label>
+          <select id="set-minutes">
+            <option value="1">1 Minute</option>
+            <option value="3">3 Minuten</option>
+            <option value="5">5 Minuten</option>
+            <option value="10">10 Minuten</option>
+            <option value="15">15 Minuten</option>
+            <option value="20">20 Minuten</option>
+            <option value="30">30 Minuten</option>
+          </select>
+          <span id="set-minutes-text"></span>
+        </div>
+        <div class="setting">
+          <label for="set-country-mode">Länderregel</label>
+          <select id="set-country-mode">
+            <option value="all">Alle Länder</option>
+            <option value="allow">Nur bestimmte Länder</option>
+            <option value="block">Länder ausschließen</option>
+          </select>
+          <span id="set-country-text"></span>
+        </div>
+        <p id="country-hint" class="muted country-hint">Wähle oben „Nur bestimmte Länder“ oder „Länder ausschließen“, um hier Länder festzulegen.</p>
+        <div id="country-box" class="country-box" hidden>
+          <form id="country-form" class="row">
+            <input id="country-input" type="text" placeholder="Land suchen und hinzufügen …" autocomplete="off">
+          </form>
+          <ul id="country-options" class="country-options" hidden></ul>
+          <ul id="country-list" class="term-list"></ul>
+          <p id="country-empty" class="muted"></p>
+        </div>
+
+        <button id="btn-start" class="btn primary wide">Runde starten</button>
+        <p id="lobby-hint" class="muted center-text"></p>
+      </section>
+
+      <section class="card">
+        <h2>Suchbegriffe <span id="term-count" class="badge"></span></h2>
+        <p id="term-intro" class="muted"></p>
+        <form id="term-form" class="row">
+          <input id="term-input" type="text" maxlength="60" placeholder="z. B. Ein roter Briefkasten" autocomplete="off">
+          <button id="term-submit" class="btn" type="submit">Hinzufügen</button>
+          <button id="btn-suggest" class="btn ghost" type="button" title="Zufälligen Begriff vorschlagen">Zufall</button>
+        </form>
+        <ul id="term-list" class="term-list"></ul>
+        <p id="term-empty" class="muted center-text">Noch keine Begriffe festgelegt.</p>
+        <div id="suggest-box" hidden>
+          <h2>Vorschläge <span id="suggest-count" class="badge"></span></h2>
+          <ul id="suggest-list" class="suggest-list"></ul>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Suchphase -->
+  <main id="view-play" class="view fullscreen" hidden>
+    <div id="pano" class="pano"></div>
+    <div id="maps-error" class="maps-error" hidden></div>
+
+    <button id="btn-collapse" class="collapse-btn" title="Begriffe ausblenden">‹</button>
+    <aside class="side-panel">
+      <div class="timer-box">
+        <span class="muted">Verbleibende Zeit</span>
+        <strong id="timer">--:--</strong>
+      </div>
+      <p id="play-rule" class="play-rule" hidden></p>
+      <h3>Begriffe <span id="found-count" class="badge"></span></h3>
+      <ul id="play-terms" class="play-terms"></ul>
+      <div id="play-players" class="play-players"></div>
+      <button id="btn-done" class="btn wide"></button>
+      <button id="btn-end" class="btn wide ghost" hidden>Runde für alle beenden</button>
+    </aside>
+
+    <div class="capture-bar">
+      <button id="btn-to-map" class="btn big" hidden>Zur Karte</button>
+      <p id="play-hint" class="play-hint"></p>
+    </div>
+
+    <div class="map-box">
+      <button id="btn-random" class="btn small wide-small" type="button" title="Karte auf einen zufälligen Ort zentrieren">Zufälliger Ort</button>
+      <label class="check-row"><input id="toggle-coverage" type="checkbox" checked> Street-View-Abdeckung anzeigen</label>
+    </div>
+  </main>
+
+  <!-- Abstimmung -->
+  <main id="view-vote" class="view fullscreen" hidden>
+    <div id="vote-pano" class="pano"></div>
+
+    <div class="vote-head">
+      <span id="vote-progress" class="badge"></span>
+      <div>
+        <div class="muted">Gesucht war</div>
+        <strong id="vote-term" class="vote-term"></strong>
+      </div>
+      <div>
+        <div class="muted">Gefunden von</div>
+        <strong id="vote-player"></strong>
+      </div>
+      <span id="vote-bonus" class="tag" hidden>★ Extrapunkt</span>
+      <button id="btn-reset-view" class="btn small ghost">Ansicht zurücksetzen</button>
+    </div>
+
+    <div class="vote-bar">
+      <div id="vote-buttons" class="row">
+        <button id="btn-yes" class="btn vote yes">Zählt <span id="vote-yes" class="count">0</span></button>
+        <button id="btn-no" class="btn vote no">Zählt nicht <span id="vote-no" class="count">0</span></button>
+      </div>
+      <p id="vote-status" class="muted"></p>
+      <button id="btn-bonus" class="btn" hidden></button>
+      <button id="btn-next" class="btn primary" hidden>Weiter</button>
+    </div>
+  </main>
+
+  <!-- Ergebnis -->
+  <main id="view-results" class="view" hidden>
+    <header class="topbar">
+      <h1 class="logo small"><span class="logo-pin"></span>Geofinder</h1>
+      <div class="lobby-code"><span class="muted">Ergebnis der Runde</span></div>
+      <button id="btn-leave2" class="btn small ghost">Verlassen</button>
+    </header>
+    <div class="lobby-grid">
+      <section class="card">
+        <h2>Rangliste</h2>
+        <ol id="ranking" class="ranking"></ol>
+        <button id="btn-restart" class="btn primary wide">Zurück zur Lobby</button>
+        <p id="results-hint" class="muted center-text"></p>
+      </section>
+      <section class="card">
+        <h2>Alle Funde</h2>
+        <ul id="result-items" class="result-items"></ul>
+        <p id="result-empty" class="muted center-text" hidden>Keine Begriffe.</p>
+      </section>
+    </div>
+  </main>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
