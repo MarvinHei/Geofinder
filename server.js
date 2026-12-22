@@ -31,22 +31,76 @@ const io = new Server(server);
 
 app.get('/config', (req, res) => res.json({ mapsKey: MAPS_KEY }));
 
-// Ländergrenzen (Natural Earth über world-atlas), ergänzt um ISO-2-Codes – für die Sperrflächen auf der Karte
-let bordersJson = null;
-app.get('/geo/countries.json', (req, res) => {
-  if (!bordersJson) {
-    const iso = require('i18n-iso-countries');
-    const topo = JSON.parse(fs.readFileSync(require.resolve('world-atlas/countries-50m.json'), 'utf8'));
-    const byName = { Kosovo: 'XK', 'N. Cyprus': 'CY', Somaliland: 'SO' };
-    for (const g of topo.objects.countries.geometries) {
-      const name = (g.properties && g.properties.name) || '';
-      g.properties = { iso2: iso.numericToAlpha2(g.id) || byName[name] || '' };
-    }
-    delete topo.objects.land;
-    bordersJson = JSON.stringify(topo);
+// Ländergrenzen (Natural Earth über world-atlas), ergänzt um ISO-2-Codes.
+// Dienen den Sperrflächen auf der Karte und der schnellen Länderbestimmung ohne externen Dienst.
+const iso = require('i18n-iso-countries');
+iso.registerLocale(require('i18n-iso-countries/langs/de.json'));
+const topojson = require('topojson-client');
+
+const borderTopo = JSON.parse(fs.readFileSync(require.resolve('world-atlas/countries-50m.json'), 'utf8'));
+{
+  const byName = { Kosovo: 'XK', 'N. Cyprus': 'CY', Somaliland: 'SO' };
+  for (const g of borderTopo.objects.countries.geometries) {
+    const name = (g.properties && g.properties.name) || '';
+    g.properties = { iso2: iso.numericToAlpha2(g.id) || byName[name] || '' };
   }
+  delete borderTopo.objects.land;
+}
+const bordersJson = JSON.stringify(borderTopo);
+const borderIndex = topojson.feature(borderTopo, borderTopo.objects.countries).features
+  .filter((f) => f.geometry && f.properties.iso2)
+  .map((f) => {
+    const polys = f.geometry.type === 'Polygon' ? [f.geometry.coordinates] : f.geometry.coordinates;
+    let minX = 180, minY = 90, maxX = -180, maxY = -90;
+    for (const poly of polys) for (const [x, y] of poly[0]) {
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+    }
+    return { iso2: f.properties.iso2, polys, box: [minX, minY, maxX, maxY] };
+  });
+
+function inRing(ring, x, y) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+/** ISO-Code laut Grenzdaten oder '' (Meer/unbekannt). */
+function countryAt(lat, lng) {
+  for (const c of borderIndex) {
+    if (lng < c.box[0] || lng > c.box[2] || lat < c.box[1] || lat > c.box[3]) continue;
+    for (const poly of c.polys) {
+      let inside = false;
+      for (const ring of poly) if (inRing(ring, lng, lat)) inside = !inside;
+      if (inside) return c.iso2;
+    }
+  }
+  return '';
+}
+
+const countryInfo = (code) => ({ code, name: iso.getName(code, 'de') || (code === 'XK' ? 'Kosovo' : code) });
+
+/** Land, wenn es auch im Umkreis (~8 km) eindeutig ist – die Grenzdaten sind dafür zu grob. Sonst null. */
+function sureCountry(lat, lng) {
+  const center = countryAt(lat, lng);
+  if (!center) return null;
+  const dLat = 0.07;
+  const dLng = 0.07 / Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+  for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+    if (countryAt(lat + a * dLat, lng + b * dLng) !== center) return null;
+  }
+  return countryInfo(center);
+}
+
+app.get('/geo/countries.json', (req, res) => {
   res.set('Cache-Control', 'public, max-age=86400').type('application/json').send(bordersJson);
 });
+app.use('/flags', express.static(
+  path.join(path.dirname(require.resolve('flag-icons/package.json')), 'flags', '4x3'), { maxAge: '7d' }));
 app.get('/geo/topojson-client.js', (req, res) => {
   res.set('Cache-Control', 'public, max-age=86400');
   res.sendFile(require.resolve('topojson-client/dist/topojson-client.min.js'));
@@ -146,7 +200,8 @@ function stateFor(lobby, pid) {
   if (lobby.phase === 'playing') {
     // termId -> Land (leer, solange noch nicht ermittelt)
     state.myCaptures = Object.fromEntries(
-      Object.entries(lobby.captures[pid] || {}).map(([termId, view]) => [termId, view.country || '']));
+      Object.entries(lobby.captures[pid] || {}).map(([termId, view]) =>
+        [termId, { name: view.country || '', code: view.countryCode || '' }]));
   }
 
   if (lobby.phase === 'voting') {
@@ -193,26 +248,31 @@ let geoQueue = Promise.resolve();
 
 /** Liefert { code: 'DE', name: 'Deutschland' } oder null, wenn das Land nicht bestimmbar ist. */
 function lookupCountry(lat, lng) {
+  // Fernab jeder Grenze reichen die eigenen Grenzdaten – sofort und ohne externen Dienst
+  const sure = sureCountry(lat, lng);
+  if (sure) return Promise.resolve(sure);
   const key = `${lat.toFixed(3)},${lng.toFixed(3)}`;
   if (countryCache.has(key)) return Promise.resolve(countryCache.get(key));
-  // Anfragen nacheinander und mit Abstand, um den Dienst nicht zu überlasten
+  // Nur in Grenznähe/an Küsten: OpenStreetMap fragen, nacheinander und mit Abstand
+  const coarse = () => { const code = countryAt(lat, lng); return code ? countryInfo(code) : null; };
   const run = geoQueue.then(async () => {
     if (countryCache.has(key)) return countryCache.get(key);
     try {
       const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=3&accept-language=de&lat=${lat}&lon=${lng}`;
       const res = await fetch(url, {
         headers: { 'User-Agent': 'Geofinder/1.0 (self-hosted game)' },
-        signal: AbortSignal.timeout(6000),
+        signal: AbortSignal.timeout(4000),
       });
       const data = await res.json();
       const addr = data && data.address;
-      if (!addr || !addr.country_code) return null;
+      if (!addr || !addr.country_code) return coarse();
       const found = { code: addr.country_code.toUpperCase(), name: addr.country || addr.country_code.toUpperCase() };
       if (countryCache.size > 5000) countryCache.clear();
       countryCache.set(key, found);
       return found;
-    } catch {
-      return null;
+    } catch (err) {
+      console.log(`Länderabfrage fehlgeschlagen (${err && err.name}), nutze Grenzdaten`);
+      return coarse();
     }
   });
   geoQueue = run.then(() => new Promise((r) => setTimeout(r, 1000)));
@@ -229,11 +289,13 @@ function startGame(lobby) {
   for (const p of lobby.players.values()) p.done = false;
   lobby.endsAt = Date.now() + lobby.settings.minutes * 60 * 1000;
   clearTimeout(lobby.roundTimer);
-  lobby.roundTimer = setTimeout(() => endRound(lobby), lobby.settings.minutes * 60 * 1000);
+  lobby.roundTimer = setTimeout(() => endRound(lobby, 'Zeit abgelaufen'), lobby.settings.minutes * 60 * 1000);
+  console.log(`[${lobby.code}] Runde ${lobby.round} gestartet: ${lobby.settings.minutes} min, ${lobby.players.size} Spieler`);
 }
 
-function endRound(lobby) {
+function endRound(lobby, reason) {
   if (lobby.phase !== 'playing') return;
+  console.log(`[${lobby.code}] Runde ${lobby.round} beendet: ${reason}`);
   clearTimeout(lobby.roundTimer);
   lobby.roundTimer = null;
   lobby.endsAt = null;
@@ -288,7 +350,7 @@ function checkAllDone(lobby) {
   if (lobby.phase !== 'playing') return false;
   const active = [...lobby.players.values()].filter((p) => p.connected);
   if (active.length > 0 && active.every((p) => p.done)) {
-    endRound(lobby);
+    endRound(lobby, 'alle fertig');
     return true;
   }
   return false;
@@ -313,10 +375,9 @@ function handleGone(lobby, player) {
   if (![...lobby.players.values()].some((p) => p.connected)) {
     lobby.emptySince = lobby.emptySince || Date.now();
   }
-  if (!checkAllDone(lobby)) {
-    checkAllVoted(lobby);
-    broadcast(lobby);
-  }
+  // Bewusst kein checkAllDone: Verliert jemand die Verbindung, darf das die Runde nicht vorzeitig beenden.
+  checkAllVoted(lobby);
+  broadcast(lobby);
 }
 
 function deleteLobby(lobby) {
@@ -544,6 +605,7 @@ io.on('connection', (socket) => {
       lookupCountry(clean.lat, clean.lng).then((found) => {
         if (found && stillValid() && (lobby.captures[player.id] || {})[termId] === clean) {
           clean.country = found.name;
+          clean.countryCode = found.code;
           broadcast(lobby);
         }
       });
@@ -559,6 +621,7 @@ io.on('connection', (socket) => {
       return reply(cb, { error: `${found.name} ist in dieser Runde nicht erlaubt.` });
     }
     clean.country = found.name;
+    clean.countryCode = found.code;
     store();
   });
 
@@ -592,7 +655,7 @@ io.on('connection', (socket) => {
   socket.on('game:end', () => {
     const c = ctx();
     if (!c || c.lobby.phase !== 'playing' || c.lobby.hostId !== c.player.id) return;
-    endRound(c.lobby);
+    endRound(c.lobby, 'vom Host beendet');
   });
 
   socket.on('vote:cast', ({ accept } = {}) => {

@@ -362,3 +362,20 @@ input[type=text]:focus, select:focus, .btn:focus-visible { outline: 2px solid va
 }
 .result-items .ext { color: var(--muted, #8fa0b3); }
 .viewer .vote-head { width: max-content; }
+
+/* --- Flaggen --- */
+.flag {
+  width: 1.35em; height: 1em; flex: none; vertical-align: -0.12em;
+  border-radius: 2px; box-shadow: 0 0 0 1px rgba(255, 255, 255, .18); object-fit: cover;
+}
+.term-btn { overflow-wrap: break-word; }
+.term-btn .label { flex: 1; min-width: 0; hyphens: auto; }
+.term-btn .flag { margin-left: auto; }
+.play-rule { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.term-list li .flag { margin-right: 6px; }
+.vote-head strong { white-space: nowrap; }
+.vote-head .vote-term { white-space: normal; }
+
+/* --- Zeitlimit-Regler --- */
+.setting input[type=range] { flex: 1; min-width: 0; accent-color: var(--accent); padding: 0; }
+.range-value { flex: none; min-width: 5.6em; text-align: right; font-variant-numeric: tabular-nums; }

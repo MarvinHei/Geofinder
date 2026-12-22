@@ -44,6 +44,13 @@
     .sort((a, b) => a.name.localeCompare(b.name, 'de'));
   const countryName = (code) => (COUNTRIES.find((c) => c.code === code) || { name: code }).name;
 
+  // Flagge mit Ländername als Tooltip
+  function flag(code, name) {
+    if (!code) return null;
+    const label = name || countryName(code.toUpperCase());
+    return el('img', { class: 'flag', src: `/flags/${code.toLowerCase()}.svg`, alt: label, title: label });
+  }
+
   function countryAllowed(code) {
     const { countryMode, countries } = state.settings;
     if (countryMode === 'allow') return countries.includes(code);
@@ -51,12 +58,14 @@
     return true;
   }
 
-  function countryRuleText() {
+  function countryRuleNodes() {
     const { countryMode, countries } = state.settings;
-    const names = countries.map(countryName).sort((a, b) => a.localeCompare(b, 'de')).join(', ');
-    if (countryMode === 'allow') return `Nur erlaubt: ${names}`;
-    if (countryMode === 'block' && countries.length) return `Nicht erlaubt: ${names}`;
-    return '';
+    if (countryMode === 'all' || (countryMode === 'block' && !countries.length)) return [];
+    const flags = countries
+      .map((code) => ({ code, name: countryName(code) }))
+      .sort((x, y) => x.name.localeCompare(y.name, 'de'))
+      .map((c) => flag(c.code, c.name));
+    return [el('span', { textContent: countryMode === 'allow' ? 'Nur erlaubt:' : 'Nicht erlaubt:' }), ...flags];
   }
 
   let state = null;
@@ -202,6 +211,16 @@
     const p = playPano.getPosition();
     if (!p) return;
     const here = { lat: p.lat(), lng: p.lng() };
+    const local = localVerdict(here);
+    if (local && !local.allowed) {
+      // eindeutig in einem gesperrten Land: sofort schließen, ohne auf den Server zu warten
+      checkSeq++;
+      lastChecked = null;
+      playPano.setVisible(false);
+      toast(`${countryName(local.code)} ist in dieser Runde nicht erlaubt – setze das Männchen woanders ab.`);
+      return;
+    }
+    if (local && local.allowed) return; // eindeutig erlaubt: keine Server-Anfrage nötig
     if (lastChecked && distanceMeters(lastChecked, here) < 500) return;
     lastChecked = here;
     const seq = ++checkSeq;
@@ -218,10 +237,61 @@
     if (!borders) {
       borders = fetch('/geo/countries.json')
         .then((r) => r.json())
-        .then((topo) => window.topojson.feature(topo, topo.objects.countries).features)
+        .then((topo) => {
+          const features = window.topojson.feature(topo, topo.objects.countries).features;
+          borderIndex = features.filter((f) => f.geometry).map((f) => {
+            const polys = f.geometry.type === 'Polygon' ? [f.geometry.coordinates] : f.geometry.coordinates;
+            let minX = 180, minY = 90, maxX = -180, maxY = -90;
+            for (const poly of polys) for (const [x, y] of poly[0]) {
+              if (x < minX) minX = x; if (x > maxX) maxX = x;
+              if (y < minY) minY = y; if (y > maxY) maxY = y;
+            }
+            return { iso2: f.properties.iso2, polys, box: [minX, minY, maxX, maxY] };
+          });
+          return features;
+        })
         .catch(() => { borders = null; return []; });
     }
     return borders;
+  }
+
+  // Land an einer Koordinate laut Grenzdaten ('' = Meer/unbekannt, null = Daten noch nicht geladen)
+  let borderIndex = null;
+  function inRing(ring, x, y) {
+    let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [xi, yi] = ring[i];
+      const [xj, yj] = ring[j];
+      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  }
+  function countryAt(lat, lng) {
+    if (!borderIndex) return null;
+    for (const c of borderIndex) {
+      if (lng < c.box[0] || lng > c.box[2] || lat < c.box[1] || lat > c.box[3]) continue;
+      for (const poly of c.polys) {
+        let inside = false;
+        for (const ring of poly) if (inRing(ring, lng, lat)) inside = !inside; // Löcher heben sich auf
+        if (inside) return c.iso2;
+      }
+    }
+    return '';
+  }
+
+  // Sofort-Urteil aus den Grenzdaten. Weil diese grob sind, zählt es nur, wenn auch der Umkreis
+  // (~8 km) eindeutig ist – sonst entscheidet wie bisher der Server.
+  function localVerdict(here) {
+    const center = countryAt(here.lat, here.lng);
+    if (!center) return null;
+    const dLat = 0.07;
+    const dLng = 0.07 / Math.max(0.2, Math.cos((here.lat * Math.PI) / 180));
+    const allowed = countryAllowed(center);
+    for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+      const code = countryAt(here.lat + a * dLat, here.lng + b * dLng);
+      if (!code || countryAllowed(code) !== allowed) return null;
+    }
+    return { allowed, code: center };
   }
 
   let maskKey = '';
@@ -332,7 +402,7 @@
     $('#viewer').hidden = false;
     $('#viewer-progress').textContent = `${viewerIndex + 1} / ${viewerItems.length}`;
     $('#viewer-term').textContent = r.term;
-    $('#viewer-player').textContent = r.playerName + (r.view.country ? ` · ${r.view.country}` : '');
+    $('#viewer-player').replaceChildren(r.playerName, ' ', flag(r.view.countryCode, r.view.country) || '');
     $('#viewer-prev').hidden = $('#viewer-next').hidden = viewerItems.length < 2;
     mapsReady.then(() => {
       if (!viewerPano) viewerPano = newSavedPano($('#viewer-pano'));
@@ -373,6 +443,8 @@
         ? el('button', { class: 'x-btn', title: 'Aus der Lobby entfernen', textContent: '×', dataset: { kick: p.id } }) : null);
   }
 
+  let sliding = false; // Host zieht gerade am Zeitlimit-Regler
+
   function renderLobby() {
     const s = state;
     $('#lobby-code').textContent = s.code;
@@ -381,7 +453,12 @@
 
     const sel = $('#set-minutes');
     sel.hidden = !s.you.isHost;
-    if (document.activeElement !== sel) sel.value = String(s.settings.minutes);
+    const minutesText = (m) => (m === 1 ? '1 Minute' : `${m} Minuten`);
+    if (!sliding) {
+      sel.value = String(s.settings.minutes);
+      $('#set-minutes-value').textContent = minutesText(s.settings.minutes);
+    }
+    $('#set-minutes-value').hidden = !s.you.isHost;
     $('#set-minutes-text').hidden = s.you.isHost;
     $('#set-minutes-text').textContent = s.settings.minutes === 1 ? '1 Minute' : `${s.settings.minutes} Minuten`;
 
@@ -436,6 +513,7 @@
       .map((code) => ({ code, name: countryName(code) }))
       .sort((a, b) => a.name.localeCompare(b.name, 'de'))
       .map((c) => el('li', { class: s.you.isHost ? '' : 'fixed' },
+        flag(c.code, c.name),
         el('span', { textContent: c.name }),
         s.you.isHost ? el('button', { class: 'x-btn', title: 'Entfernen', textContent: '×', dataset: { country: c.code } }) : null)));
     if (s.you.isHost && countryMode === 'allow' && countries.length === 0) {
@@ -456,8 +534,8 @@
       return el('li', {},
         el('button', { class: cls, dataset: { term: t.id } },
           el('span', { class: 'check', textContent: found ? '✓' : '' }),
-          el('span', { textContent: t.text }),
-          found && caps[t.id] ? el('span', { class: 'country', textContent: caps[t.id] }) : null));
+          el('span', { class: 'label', textContent: t.text }),
+          found ? flag(caps[t.id].code, caps[t.id].name) : null));
     }));
 
     const inStreetView = !!(playPano && playPano.getVisible());
@@ -476,9 +554,9 @@
     $('#btn-done').textContent = me && me.done ? 'Doch weitersuchen' : 'Ich bin fertig';
     $('#btn-done').classList.toggle('primary', !!(me && me.done));
     $('#btn-end').hidden = !s.you.isHost;
-    const rule = countryRuleText();
-    $('#play-rule').textContent = rule;
-    $('#play-rule').hidden = !rule;
+    const rule = countryRuleNodes();
+    $('#play-rule').replaceChildren(...rule);
+    $('#play-rule').hidden = !rule.length;
     $('#btn-random').hidden = !START_SPOTS.some((spot) => countryAllowed(spot[2]));
     showMapsError();
     updateTimer();
@@ -489,7 +567,7 @@
     const own = v.playerId === state.you.id;
     $('#vote-progress').textContent = `${v.index + 1} / ${v.total}`;
     $('#vote-term').textContent = v.term;
-    $('#vote-player').textContent = (own ? `${v.playerName} (Du)` : v.playerName) + (v.view.country ? ` · ${v.view.country}` : '');
+    $('#vote-player').replaceChildren(own ? `${v.playerName} (Du)` : v.playerName, ' ', flag(v.view.countryCode, v.view.country) || '');
     $('#vote-bonus').hidden = !v.bonus;
     $('#btn-bonus').hidden = !state.you.isHost || own;
     $('#btn-bonus').classList.toggle('active', v.bonus);
@@ -557,7 +635,8 @@
           el('span', { class: `verdict ${r.accepted ? 'ok' : 'bad'}`, textContent: r.accepted ? '✓' : '✗', title: r.accepted ? 'Zählt' : 'Zählt nicht' }),
           el('span', { class: 'what' },
             el('span', { textContent: r.playerName }),
-            el('span', { class: 'muted', textContent: ` · ${r.yes} dafür, ${r.no} dagegen${r.bonus ? ' · ★ Extrapunkt' : ''}${r.view && r.view.country ? ` · ${r.view.country}` : ''}` })),
+            r.view ? flag(r.view.countryCode, r.view.country) : null,
+            el('span', { class: 'muted', textContent: ` · ${r.yes} dafür, ${r.no} dagegen${r.bonus ? ' · ★ Extrapunkt' : ''}` })),
           r.view ? el('button', { class: 'link-btn', textContent: 'Ansehen', dataset: { viewer: String(viewerItems.length) } }) : null,
           r.view ? el('a', { class: 'ext', href: mapsLink(r.view), target: '_blank', rel: 'noopener', title: 'In Google Maps öffnen', textContent: '↗' }) : null));
         if (r.view) viewerItems.push({ term: t.text, playerName: r.playerName, view: r.view });
@@ -679,7 +758,14 @@
       .catch(() => window.prompt('Einladungslink:', url));
   });
 
+  // Kleiner Scherz: Bestimmte Vorschläge landen nicht in der Liste, sondern bei Rick Astley
+  const RICKROLL = /markus\s*s(ö|oe|o)der|atomkraftwerk/i;
+
   function addTerm(text) {
+    if (RICKROLL.test(text)) {
+      window.open('https://www.youtube.com/watch?v=dQw4w9WgXcQ', '_blank', 'noopener');
+      return toast('Netter Versuch.');
+    }
     socket.emit('term:add', { text }, (res) => {
       if (res && res.error) toast(res.error);
       else if (res && res.suggested) toast('Vorschlag gesendet.');
@@ -767,7 +853,14 @@
     if (id) socket.emit('term:remove', { id });
   });
 
+  // Zeitlimit-Regler: Anzeige läuft beim Ziehen mit, gesendet wird beim Loslassen
+  $('#set-minutes').addEventListener('input', (e) => {
+    sliding = true;
+    const m = Number(e.target.value);
+    $('#set-minutes-value').textContent = m === 1 ? '1 Minute' : `${m} Minuten`;
+  });
   $('#set-minutes').addEventListener('change', (e) => {
+    sliding = false;
     socket.emit('settings:update', { minutes: Number(e.target.value) });
   });
 
