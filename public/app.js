@@ -171,6 +171,11 @@
     });
     coverageLayer = new google.maps.StreetViewCoverageLayer();
     coverageLayer.setMap($('#toggle-coverage').checked ? playMap : null);
+    // Sperrflächen: decken nicht erlaubte Länder samt blauer Abdeckung ab
+    playMap.data.setStyle({
+      fillColor: '#c9ced6', fillOpacity: 0.96,
+      strokeColor: '#7d8794', strokeWeight: 1, clickable: false,
+    });
     playPano.addListener('visible_changed', () => state && state.phase === 'playing' && render());
     playPano.addListener('visible_changed', checkCountryHere);
     playPano.addListener('position_changed', checkCountryHere);
@@ -207,6 +212,34 @@
     });
   }
 
+  // Ländergrenzen werden nur geladen, wenn eine Länderregel gilt
+  let borders = null;
+  function loadBorders() {
+    if (!borders) {
+      borders = fetch('/geo/countries.json')
+        .then((r) => r.json())
+        .then((topo) => window.topojson.feature(topo, topo.objects.countries).features)
+        .catch(() => { borders = null; return []; });
+    }
+    return borders;
+  }
+
+  let maskKey = '';
+  function updateCountryMask() {
+    if (!playMap || !state) return;
+    const { countryMode, countries } = state.settings;
+    const key = `${countryMode}:${[...countries].sort().join(',')}`;
+    if (key === maskKey) return;
+    maskKey = key;
+    playMap.data.forEach((f) => playMap.data.remove(f));
+    if (countryMode === 'all') return;
+    loadBorders().then((features) => {
+      if (key !== maskKey) return;
+      const blocked = features.filter((f) => f.properties.iso2 && !countryAllowed(f.properties.iso2));
+      playMap.data.addGeoJson({ type: 'FeatureCollection', features: blocked });
+    });
+  }
+
   function showMapAt(pos, zoom) {
     playPano.setVisible(false);
     playMap.setCenter(pos);
@@ -218,6 +251,7 @@
       if (!state || state.phase !== 'playing') return;
       ensurePlayMaps();
       playPano.setVisible(false); // jede Runde beginnt auf der Karte
+      updateCountryMask();
       render();
     }).catch(() => {});
   }
@@ -247,25 +281,31 @@
   // ---------- Abstimmung: Street View ----------
 
   let votePano = null;
+  let viewerPano = null;
 
-  function showVoteView(view) {
-    if (!votePano) {
-      svService = svService || new google.maps.StreetViewService();
-      votePano = new google.maps.StreetViewPanorama($('#vote-pano'), {
-        addressControl: false,
-        fullscreenControl: false,
-        motionTracking: false,
-        motionTrackingControl: false,
-        enableCloseButton: false,
-        zoomControl: false,
-        panControl: false,
-      });
-    }
+  // Gespeicherte Ansicht in einem frei begehbaren Street View zeigen
+  function newSavedPano(node) {
+    return new google.maps.StreetViewPanorama(node, {
+      addressControl: false,
+      fullscreenControl: false,
+      motionTracking: false,
+      motionTrackingControl: false,
+      enableCloseButton: false,
+      zoomControl: false,
+      panControl: false,
+      linksControl: true, // Pfeile zum Weitergehen
+      clickToGo: true,
+      scrollwheel: true,
+    });
+  }
+
+  function showSavedView(pano, view) {
+    svService = svService || new google.maps.StreetViewService();
     const apply = (panoId) => {
-      votePano.setPano(panoId);
-      votePano.setPov({ heading: view.heading, pitch: view.pitch });
-      votePano.setZoom(view.zoom);
-      votePano.setVisible(true);
+      pano.setPano(panoId);
+      pano.setPov({ heading: view.heading, pitch: view.pitch });
+      pano.setZoom(view.zoom);
+      pano.setVisible(true);
     };
     // Falls die Panorama-ID nicht mehr gültig ist, über die Koordinaten suchen
     svService.getPanorama({ pano: view.pano })
@@ -273,6 +313,36 @@
       .catch(() => svService.getPanorama({ location: { lat: view.lat, lng: view.lng }, radius: 50 })
         .then(({ data }) => apply(data.location.pano))
         .catch(() => toast('Diese Szene konnte nicht geladen werden.')));
+  }
+
+  function showVoteView(view) {
+    if (!votePano) votePano = newSavedPano($('#vote-pano'));
+    showSavedView(votePano, view);
+  }
+
+  // ---------- Ergebnis: Funde einzeln ansehen ----------
+
+  let viewerItems = [];
+  let viewerIndex = -1;
+
+  function openViewer(index) {
+    if (!viewerItems.length) return;
+    viewerIndex = (index + viewerItems.length) % viewerItems.length;
+    const r = viewerItems[viewerIndex];
+    $('#viewer').hidden = false;
+    $('#viewer-progress').textContent = `${viewerIndex + 1} / ${viewerItems.length}`;
+    $('#viewer-term').textContent = r.term;
+    $('#viewer-player').textContent = r.playerName + (r.view.country ? ` · ${r.view.country}` : '');
+    $('#viewer-prev').hidden = $('#viewer-next').hidden = viewerItems.length < 2;
+    mapsReady.then(() => {
+      if (!viewerPano) viewerPano = newSavedPano($('#viewer-pano'));
+      showSavedView(viewerPano, r.view);
+    }).catch(() => toast(mapsError || 'Google Maps fehlt.'));
+  }
+
+  function closeViewer() {
+    $('#viewer').hidden = true;
+    viewerIndex = -1;
   }
 
   // ---------- Rendering ----------
@@ -288,6 +358,7 @@
     if (state.phase === 'playing') renderPlay();
     if (state.phase === 'voting') renderVote();
     if (state.phase === 'results') renderResults();
+    else if (!$('#viewer').hidden) closeViewer();
   }
 
   function playerRow(p) {
@@ -313,6 +384,12 @@
     if (document.activeElement !== sel) sel.value = String(s.settings.minutes);
     $('#set-minutes-text').hidden = s.you.isHost;
     $('#set-minutes-text').textContent = s.settings.minutes === 1 ? '1 Minute' : `${s.settings.minutes} Minuten`;
+
+    const progSel = $('#set-progress');
+    progSel.hidden = !s.you.isHost;
+    if (document.activeElement !== progSel) progSel.value = s.settings.showProgress ? '1' : '0';
+    $('#set-progress-text').hidden = s.you.isHost;
+    $('#set-progress-text').textContent = s.settings.showProgress ? 'Sichtbar' : 'Verborgen';
 
     $('#btn-start').hidden = !s.you.isHost;
     $('#btn-start').disabled = s.terms.length === 0;
@@ -393,7 +470,7 @@
     $('#play-players').replaceChildren(...s.players.filter((p) => p.id !== s.you.id).map((p) =>
       el('div', { class: p.done ? 'done' : '' },
         el('span', { textContent: p.name + (p.connected ? '' : ' (offline)') }),
-        el('span', { textContent: p.done ? 'fertig' : `${p.found}/${s.terms.length}` }))));
+        el('span', { textContent: p.done ? 'fertig' : (p.found === null ? 'sucht …' : `${p.found}/${s.terms.length}`) }))));
 
     const me = s.players.find((p) => p.id === s.you.id);
     $('#btn-done').textContent = me && me.done ? 'Doch weitersuchen' : 'Ich bin fertig';
@@ -469,6 +546,7 @@
     // Funde nach Begriff gruppiert, mit Anzahl der Spieler, die ihn eingereicht haben
     $('#result-empty').hidden = s.terms.length > 0;
     const rows = [];
+    viewerItems = [];
     for (const t of s.terms) {
       const items = s.results.filter((r) => r.termId === t.id);
       rows.push(el('li', { class: 'term-head' },
@@ -480,7 +558,9 @@
           el('span', { class: 'what' },
             el('span', { textContent: r.playerName }),
             el('span', { class: 'muted', textContent: ` · ${r.yes} dafür, ${r.no} dagegen${r.bonus ? ' · ★ Extrapunkt' : ''}${r.view && r.view.country ? ` · ${r.view.country}` : ''}` })),
-          r.view ? el('a', { href: mapsLink(r.view), target: '_blank', rel: 'noopener', textContent: 'Ansehen' }) : null));
+          r.view ? el('button', { class: 'link-btn', textContent: 'Ansehen', dataset: { viewer: String(viewerItems.length) } }) : null,
+          r.view ? el('a', { class: 'ext', href: mapsLink(r.view), target: '_blank', rel: 'noopener', title: 'In Google Maps öffnen', textContent: '↗' }) : null));
+        if (r.view) viewerItems.push({ term: t.text, playerName: r.playerName, view: r.view });
       }
     }
     $('#result-items').replaceChildren(...rows);
@@ -748,6 +828,25 @@
     if (state && state.voting && votePano) showVoteView(state.voting.view);
   });
   $('#btn-restart').addEventListener('click', () => socket.emit('game:restart'));
+
+  $('#set-progress').addEventListener('change', (e) => {
+    socket.emit('settings:update', { showProgress: e.target.value === '1' });
+  });
+
+  $('#result-items').addEventListener('click', (e) => {
+    const idx = e.target.dataset.viewer;
+    if (idx !== undefined) openViewer(Number(idx));
+  });
+  $('#viewer-prev').addEventListener('click', () => openViewer(viewerIndex - 1));
+  $('#viewer-next').addEventListener('click', () => openViewer(viewerIndex + 1));
+  $('#viewer-close').addEventListener('click', closeViewer);
+  $('#viewer-reset').addEventListener('click', () => {
+    if (viewerIndex >= 0 && viewerPano) showSavedView(viewerPano, viewerItems[viewerIndex].view);
+  });
+  document.addEventListener('keydown', (e) => {
+    if ($('#viewer').hidden) return;
+    if (e.key === 'Escape') closeViewer();
+  });
 
   // ---------- Start ----------
 

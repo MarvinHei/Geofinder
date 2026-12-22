@@ -69,6 +69,14 @@
           </select>
           <span id="set-country-text"></span>
         </div>
+        <div class="setting">
+          <label for="set-progress">Fortschritt der anderen</label>
+          <select id="set-progress">
+            <option value="1">Sichtbar</option>
+            <option value="0">Verborgen</option>
+          </select>
+          <span id="set-progress-text"></span>
+        </div>
         <p id="country-hint" class="muted country-hint">Wähle oben „Nur bestimmte Länder“ oder „Länder ausschließen“, um hier Länder festzulegen.</p>
         <div id="country-box" class="country-box" hidden>
           <form id="country-form" class="row">
@@ -182,9 +190,32 @@
     </div>
   </main>
 
+  <!-- Fund ansehen (Ergebnis): Street View zum Umsehen und Weitergehen -->
+  <div id="viewer" class="viewer" hidden>
+    <div id="viewer-pano" class="pano"></div>
+    <div class="vote-head">
+      <span id="viewer-progress" class="badge"></span>
+      <div>
+        <div class="muted">Gesucht war</div>
+        <strong id="viewer-term" class="vote-term"></strong>
+      </div>
+      <div>
+        <div class="muted">Gefunden von</div>
+        <strong id="viewer-player"></strong>
+      </div>
+      <button id="viewer-reset" class="btn small ghost">Ansicht zurücksetzen</button>
+    </div>
+    <div class="vote-bar">
+      <button id="viewer-prev" class="btn">‹ Voriger Fund</button>
+      <button id="viewer-next" class="btn">Nächster Fund ›</button>
+      <button id="viewer-close" class="btn primary">Schließen</button>
+    </div>
+  </div>
+
   <div id="toast" class="toast" hidden></div>
 
   <script src="/socket.io/socket.io.js"></script>
+  <script src="/geo/topojson-client.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

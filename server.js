@@ -30,6 +30,27 @@ const server = http.createServer(app);
 const io = new Server(server);
 
 app.get('/config', (req, res) => res.json({ mapsKey: MAPS_KEY }));
+
+// Ländergrenzen (Natural Earth über world-atlas), ergänzt um ISO-2-Codes – für die Sperrflächen auf der Karte
+let bordersJson = null;
+app.get('/geo/countries.json', (req, res) => {
+  if (!bordersJson) {
+    const iso = require('i18n-iso-countries');
+    const topo = JSON.parse(fs.readFileSync(require.resolve('world-atlas/countries-50m.json'), 'utf8'));
+    const byName = { Kosovo: 'XK', 'N. Cyprus': 'CY', Somaliland: 'SO' };
+    for (const g of topo.objects.countries.geometries) {
+      const name = (g.properties && g.properties.name) || '';
+      g.properties = { iso2: iso.numericToAlpha2(g.id) || byName[name] || '' };
+    }
+    delete topo.objects.land;
+    bordersJson = JSON.stringify(topo);
+  }
+  res.set('Cache-Control', 'public, max-age=86400').type('application/json').send(bordersJson);
+});
+app.get('/geo/topojson-client.js', (req, res) => {
+  res.set('Cache-Control', 'public, max-age=86400');
+  res.sendFile(require.resolve('topojson-client/dist/topojson-client.min.js'));
+});
 app.use(express.static(path.join(__dirname, 'public')));
 
 /** @type {Map<string, any>} */
@@ -60,7 +81,7 @@ function createLobby() {
     terms: [],
     suggestions: [], // Vorschläge der Mitspieler, die der Host übernehmen oder ablehnen kann
     // countryMode: all | allow (nur diese Länder) | block (diese Länder nicht); countries: ISO-Codes
-    settings: { minutes: 10, countryMode: 'all', countries: [] },
+    settings: { minutes: 10, countryMode: 'all', countries: [], showProgress: true },
     endsAt: null,
     roundTimer: null,
     captures: {}, // playerId -> termId -> view
@@ -111,7 +132,9 @@ function stateFor(lobby, pid) {
       connected: p.connected,
       isHost: p.id === lobby.hostId,
       done: p.done,
-      found: Object.keys(lobby.captures[p.id] || {}).length,
+      // Fortschritt der anderen bleibt während der Suche verborgen, wenn der Host das so eingestellt hat
+      found: lobby.phase === 'playing' && !lobby.settings.showProgress && p.id !== pid
+        ? null : Object.keys(lobby.captures[p.id] || {}).length,
       score: sc[p.id] || 0,
     })),
     terms: lobby.terms,
@@ -471,7 +494,7 @@ io.on('connection', (socket) => {
     broadcast(c.lobby);
   });
 
-  socket.on('settings:update', ({ minutes, countryMode, countries } = {}) => {
+  socket.on('settings:update', ({ minutes, countryMode, countries, showProgress } = {}) => {
     const c = ctx();
     if (!c || c.lobby.phase !== 'lobby' || c.lobby.hostId !== c.player.id) return;
     const settings = c.lobby.settings;
@@ -480,6 +503,7 @@ io.on('connection', (socket) => {
       if (Number.isFinite(minutes) && minutes >= 1 && minutes <= 60) settings.minutes = minutes;
     }
     if (['all', 'allow', 'block'].includes(countryMode)) settings.countryMode = countryMode;
+    if (typeof showProgress === 'boolean') settings.showProgress = showProgress;
     if (Array.isArray(countries)) {
       settings.countries = [...new Set(countries.filter((x) => typeof x === 'string' && /^[A-Z]{2}$/.test(x)))].slice(0, 260);
     }
