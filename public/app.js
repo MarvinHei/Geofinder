@@ -100,12 +100,22 @@
     for (const v of document.querySelectorAll('.view')) v.hidden = v.id !== id;
   }
 
+  // Sitzung dauerhaft im Browser merken: übersteht Neuladen, Schließen des Tabs und Browser-Neustart
+  const SESSION_MAX_AGE = 12 * 60 * 60 * 1000;
   const session = {
     get() {
-      try { return JSON.parse(sessionStorage.getItem('gf-session')); } catch { return null; }
+      try {
+        const sess = JSON.parse(localStorage.getItem('gf-session'));
+        if (!sess || !sess.code || Date.now() - (sess.at || 0) > SESSION_MAX_AGE) return null;
+        return sess;
+      } catch { return null; }
     },
-    set(s) { sessionStorage.setItem('gf-session', JSON.stringify(s)); },
-    clear() { sessionStorage.removeItem('gf-session'); },
+    set(sess) {
+      try { localStorage.setItem('gf-session', JSON.stringify({ ...sess, at: Date.now() })); } catch { /* privater Modus */ }
+    },
+    clear() {
+      try { localStorage.removeItem('gf-session'); } catch { /* egal */ }
+    },
   };
 
   function setUrlCode(code) {
@@ -682,7 +692,14 @@
   socket.on('connect', () => {
     const sess = session.get();
     if (!sess) return;
+    // Einladungslink zu einer anderen Lobby geöffnet: nicht automatisch in die alte zurück
+    const linked = new URL(location.href).searchParams.get('lobby');
+    if (!state && linked && linked.toUpperCase() !== sess.code) return;
     socket.emit('lobby:join', sess, (res) => {
+      if (!res.error) {
+        session.set({ code: res.code, playerId: res.playerId, name: sess.name });
+        setUrlCode(res.code);
+      }
       if (res.error) {
         session.clear();
         setUrlCode(null);
@@ -706,6 +723,7 @@
 
   function joined(res, name) {
     const err = $('#home-error');
+    if (!res.error) session.set({ code: res.code, playerId: res.playerId, name });
     if (res.error) {
       err.textContent = res.error;
       err.hidden = false;

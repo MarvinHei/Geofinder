@@ -22,6 +22,7 @@ const MAPS_KEY = process.env.GOOGLE_MAPS_API_KEY || '';
 const MAX_PLAYERS = 12;
 const MAX_TERMS = 30;
 const GRACE_MS = 15000; // Zeit zum Wiederverbinden (z. B. Seite neu laden)
+const LOBBY_KEEP_MS = 5 * 60 * 1000; // so lange bleibt ein getrennter Spieler in der Lobby stehen
 const AUTO_ADVANCE_MS = 2500; // Pause, nachdem alle abgestimmt haben
 const EMPTY_LOBBY_TTL_MS = 10 * 60 * 1000;
 
@@ -147,7 +148,7 @@ function createLobby() {
 }
 
 function addPlayer(lobby, name) {
-  const player = { id: newId(), name, socketId: null, connected: true, done: false, graceTimer: null };
+  const player = { id: newId(), name, socketId: null, connected: true, done: false, graceTimer: null, removeTimer: null };
   lobby.players.set(player.id, player);
   if (!lobby.hostId) lobby.hostId = player.id;
   return player;
@@ -363,9 +364,18 @@ function transferHostIfNeeded(lobby) {
   if (next) lobby.hostId = next.id;
 }
 
-function handleGone(lobby, player) {
-  // Spieler ist endgültig weg (Grace abgelaufen oder aktiv verlassen)
-  if (lobby.phase === 'lobby') {
+function handleGone(lobby, player, left = false) {
+  // Spieler ist weg: aktiv verlassen (left) oder Verbindung länger getrennt.
+  // Wer nur getrennt ist, bleibt noch eine Weile als „offline“ stehen und kann zurückkehren.
+  clearTimeout(player.removeTimer);
+  player.removeTimer = null;
+  if (lobby.phase === 'lobby' && !left) {
+    player.removeTimer = setTimeout(() => {
+      player.removeTimer = null;
+      if (!player.connected && lobbies.get(lobby.code) === lobby && lobby.phase === 'lobby') handleGone(lobby, player, true);
+    }, LOBBY_KEEP_MS);
+  }
+  if (lobby.phase === 'lobby' && left) {
     lobby.players.delete(player.id);
     if (lobby.hostId === player.id) lobby.hostId = null;
     const next = [...lobby.players.values()].find((p) => p.connected) || [...lobby.players.values()][0];
@@ -383,7 +393,7 @@ function handleGone(lobby, player) {
 function deleteLobby(lobby) {
   clearTimeout(lobby.roundTimer);
   if (lobby.voting) clearTimeout(lobby.voting.autoTimer);
-  for (const p of lobby.players.values()) clearTimeout(p.graceTimer);
+  for (const p of lobby.players.values()) { clearTimeout(p.graceTimer); clearTimeout(p.removeTimer); }
   lobbies.delete(lobby.code);
 }
 
@@ -426,6 +436,8 @@ io.on('connection', (socket) => {
   function attach(lobby, player) {
     clearTimeout(player.graceTimer);
     player.graceTimer = null;
+    clearTimeout(player.removeTimer);
+    player.removeTimer = null;
     // Alte Verbindung desselben Spielers (z. B. zweiter Tab) lösen
     if (player.socketId && player.socketId !== socket.id) {
       const old = io.sockets.sockets.get(player.socketId);
@@ -460,6 +472,11 @@ io.on('connection', (socket) => {
     if (!player) {
       name = cleanName(name);
       if (!name) return reply(cb, { error: 'Bitte gib einen Namen ein.' });
+      // Rückkehr ohne gespeicherte Sitzung: getrennten Spieler mit demselben Namen wieder übernehmen
+      player = [...lobby.players.values()]
+        .find((p) => !p.connected && p.name.toLowerCase() === name.toLowerCase()) || null;
+    }
+    if (!player) {
       if (lobby.phase !== 'lobby') return reply(cb, { error: 'In dieser Lobby läuft gerade eine Runde.' });
       if (lobby.players.size >= MAX_PLAYERS) return reply(cb, { error: 'Die Lobby ist voll.' });
       player = addPlayer(lobby, name);
@@ -475,7 +492,7 @@ io.on('connection', (socket) => {
     if (!c) return;
     c.player.connected = false;
     c.player.socketId = null;
-    handleGone(c.lobby, c.player);
+    handleGone(c.lobby, c.player, true);
   });
 
   socket.on('player:kick', ({ id } = {}) => {
