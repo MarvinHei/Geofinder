@@ -109,9 +109,12 @@
 
     <button id="btn-collapse" class="collapse-btn" title="Begriffe ausblenden">‹</button>
     <aside class="side-panel">
-      <div class="timer-box">
-        <span class="muted">Verbleibende Zeit</span>
-        <strong id="timer">--:--</strong>
+      <div id="sheet-handle" class="sheet-handle">
+        <span class="grabber"></span>
+        <div class="timer-box">
+          <span class="muted">Verbleibende Zeit</span>
+          <strong id="timer">--:--</strong>
+        </div>
       </div>
       <p id="play-rule" class="play-rule" hidden></p>
       <h3>Begriffe <span id="found-count" class="badge"></span></h3>
@@ -127,7 +130,6 @@
     </div>
 
     <div class="map-box">
-      <button id="btn-random" class="btn small wide-small" type="button" title="Karte auf einen zufälligen Ort zentrieren">Zufälliger Ort</button>
       <label class="check-row"><input id="toggle-coverage" type="checkbox" checked> Street-View-Abdeckung anzeigen</label>
     </div>
   </main>

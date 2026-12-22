@@ -390,31 +390,35 @@ input[type=text]:focus, select:focus, .btn:focus-visible { outline: 2px solid va
   .lobby-code strong { font-size: 1.1rem; letter-spacing: 3px; }
   .setting select { flex: 1; min-width: 0; }
 
-  /* Suchphase: Karte oben, Begriffe als Leiste unten */
-  #view-play:not([hidden]) { display: flex; flex-direction: column; }
-  #view-play #pano { position: relative; inset: auto; left: auto; flex: 1; min-height: 0; }
-  #view-play .side-panel {
-    position: relative; inset: auto; width: auto;
-    max-height: 44dvh; border-radius: var(--radius) var(--radius) 0 0;
-    border-width: 1px 0 0; padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  /* Suchphase: Karte füllt den Bildschirm, Begriffe als Bottom-Sheet zum Hochwischen */
+  #view-play #pano { left: 0; bottom: 58px; }
+  #view-play .collapse-btn { display: none; }
+  #view-play .side-panel, #view-play.collapsed .side-panel {
+    display: block;
+    top: auto; left: 0; right: 0; bottom: 0; width: auto;
+    max-height: 72dvh; overflow-y: auto; overscroll-behavior: contain;
+    border-radius: 16px 16px 0 0; border-width: 1px 0 0;
+    padding: 0 12px calc(14px + env(safe-area-inset-bottom));
+    background: rgb(15, 23, 32);
+    box-shadow: 0 -8px 30px rgba(0, 0, 0, .45);
+    transition: transform .25s ease;
   }
-  .timer-box { display: flex; align-items: baseline; justify-content: space-between; padding: 0 0 8px 44px; }
+  #view-play.collapsed .side-panel { transform: translateY(var(--sheet-shift, calc(100% - 58px))); overflow: hidden; }
+  .sheet-handle {
+    position: sticky; top: 0; z-index: 1; height: 58px; margin: 0 -12px; padding: 0 16px;
+    background: rgb(15, 23, 32); border-radius: 16px 16px 0 0;
+    touch-action: none; cursor: grab; user-select: none;
+  }
+  .sheet-handle .grabber {
+    display: block; width: 44px; height: 5px; border-radius: 3px;
+    background: var(--line); margin: 0 auto; position: relative; top: 8px;
+  }
+  .timer-box { display: flex; align-items: baseline; justify-content: space-between; padding: 14px 0 0; border-bottom: 0; }
   .timer-box strong { font-size: 1.5rem; }
   .side-panel h3 { margin: 8px 0 6px; }
-  .side-panel .btn.wide { padding: 9px 12px; }
-  .side-panel #btn-end { margin-top: 6px; }
-
-  /* eingeklappt bleibt nur die Uhr sichtbar */
-  #view-play.collapsed .side-panel { display: flex; }
-  #view-play.collapsed .side-panel > :not(.timer-box) { display: none; }
-  #view-play.collapsed .timer-box { border-bottom: 0; padding-bottom: 0; }
-  #view-play #pano { order: 1; }
-  #view-play .side-panel { order: 3; }
-  #view-play .collapse-btn, #view-play.collapsed .collapse-btn {
-    position: relative; inset: auto; order: 2; align-self: flex-start; flex: none;
-    margin: 6px 0 -38px 8px; z-index: 3;
-    width: 36px; height: 32px; border-radius: 8px; transform: rotate(-90deg);
-  }
+  .play-terms { flex: none; overflow: visible; }
+  .side-panel #btn-done { margin-top: 12px; }
+  .side-panel #btn-end { margin-top: 8px; }
 
   #view-play .capture-bar {
     left: 0; right: 0; top: 64px; bottom: auto;
@@ -444,3 +448,6 @@ input[type=text]:focus, select:focus, .btn:focus-visible { outline: 2px solid va
   #term-form { flex-wrap: wrap; }
   #term-form input { flex: 1 1 100%; }
 }
+
+.sheet-handle .grabber { display: none; }
+@media (max-width: 640px) { .sheet-handle .grabber { display: block; } }

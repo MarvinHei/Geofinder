@@ -16,21 +16,6 @@
     'Jemand, der in die Kamera winkt', 'Ein Basketballkorb', 'Ein Müllwagen', 'Ein Esel',
   ];
 
-  // Orte mit guter Street-View-Abdeckung für den „Zufall“-Button
-  const START_SPOTS = [
-    [52.5163, 13.3777, 'DE'], [48.8584, 2.2945, 'FR'], [51.5007, -0.1246, 'GB'], [40.7580, -73.9855, 'US'],
-    [35.6595, 139.7005, 'JP'], [-33.8568, 151.2153, 'AU'], [41.8902, 12.4922, 'IT'], [41.4036, 2.1744, 'ES'],
-    [52.3731, 4.8922, 'NL'], [59.3293, 18.0686, 'SE'], [55.6761, 12.5683, 'DK'], [48.2082, 16.3738, 'AT'],
-    [50.0875, 14.4213, 'CZ'], [47.4979, 19.0402, 'HU'], [38.7223, -9.1393, 'PT'], [37.9715, 23.7267, 'GR'],
-    [-22.9519, -43.2105, 'BR'], [-34.6037, -58.3816, 'AR'], [19.4326, -99.1332, 'MX'], [43.6426, -79.3871, 'CA'],
-    [37.8199, -122.4783, 'US'], [34.1016, -118.3269, 'US'], [1.2868, 103.8545, 'SG'], [13.7563, 100.5018, 'TH'],
-    [37.5665, 126.9780, 'KR'], [-33.9249, 18.4241, 'ZA'], [64.1466, -21.9426, 'IS'], [60.3913, 5.3221, 'NO'],
-    [53.3498, -6.2603, 'IE'], [47.3769, 8.5417, 'CH'], [48.1374, 11.5755, 'DE'], [53.5511, 9.9937, 'DE'],
-    [25.0330, 121.5654, 'TW'], [-36.8485, 174.7633, 'NZ'], [45.4408, 12.3155, 'IT'], [43.7696, 11.2558, 'IT'],
-    [52.2297, 21.0122, 'PL'], [60.1699, 24.9384, 'FI'], [50.8503, 4.3517, 'BE'], [41.0082, 28.9784, 'TR'],
-    [-33.4489, -70.6693, 'CL'], [4.7110, -74.0721, 'CO'], [-12.0464, -77.0428, 'PE'], [14.5995, 120.9842, 'PH'],
-    [-6.2088, 106.8456, 'ID'], [3.1390, 101.6869, 'MY'], [44.4268, 26.1025, 'RO'], [45.8150, 15.9819, 'HR'],
-  ];
 
   // Länder für die Whitelist/Blacklist (ISO-Codes, Namen liefert der Browser auf Deutsch)
   const COUNTRY_CODES = ('AD AE AF AG AL AM AO AR AT AU AZ BA BB BD BE BF BG BH BI BJ BM BN BO BR BS BT BW BY BZ CA CD CF CG CH CI CL '
@@ -340,6 +325,8 @@
       if (!state || state.phase !== 'playing') return;
       ensurePlayMaps();
       playPano.setVisible(false); // jede Runde beginnt auf der Karte
+      // Handy: Begriffe zunächst als eingeklapptes Bottom-Sheet, damit die Karte frei ist
+      setCollapsed(isMobile());
       updateCountryMask();
       render();
     }).catch(() => {});
@@ -559,9 +546,9 @@
 
     const inStreetView = !!(playPano && playPano.getVisible());
     $('#btn-to-map').hidden = !inStreetView;
-    $('#play-hint').textContent = inStreetView
-      ? 'Klicke links auf einen Begriff, um diese Ansicht dafür zu speichern. Ein zweiter Klick entfernt den Fund wieder.'
-      : 'Ziehe das Männchen (unten rechts) auf die Karte, um Street View zu öffnen.';
+    $('.map-box').hidden = inStreetView; // Karten-Optionen nur auf der Karte
+    $('#play-hint').hidden = inStreetView;
+    $('#play-hint').textContent = 'Ziehe das Männchen (unten rechts) auf die Karte, um Street View zu öffnen.';
     $('#play-terms').classList.toggle('armed', inStreetView);
 
     $('#play-players').replaceChildren(...s.players.filter((p) => p.id !== s.you.id).map((p) =>
@@ -576,7 +563,6 @@
     const rule = countryRuleNodes();
     $('#play-rule').replaceChildren(...rule);
     $('#play-rule').hidden = !rule.length;
-    $('#btn-random').hidden = !START_SPOTS.some((spot) => countryAllowed(spot[2]));
     showMapsError();
     updateTimer();
   }
@@ -914,23 +900,59 @@
     if (window.confirm('Runde jetzt für alle beenden und zur Abstimmung gehen?')) socket.emit('game:end');
   });
 
-  $('#btn-random').addEventListener('click', () => {
-    if (!playMap) return;
-    const spots = START_SPOTS.filter((spot) => countryAllowed(spot[2]));
-    if (!spots.length) return;
-    const [lat, lng] = spots[Math.floor(Math.random() * spots.length)];
-    showMapAt({ lat, lng }, 14);
-  });
-
   $('#toggle-coverage').addEventListener('change', (e) => {
     syncMapLayers();
   });
 
-  $('#btn-collapse').addEventListener('click', () => {
-    const collapsed = $('#view-play').classList.toggle('collapsed');
+  const isMobile = () => window.matchMedia('(max-width: 640px)').matches;
+
+  function setCollapsed(collapsed) {
+    $('#view-play').classList.toggle('collapsed', collapsed);
     $('#btn-collapse').textContent = collapsed ? '›' : '‹';
     $('#btn-collapse').title = collapsed ? 'Begriffe einblenden' : 'Begriffe ausblenden';
-  });
+  }
+
+  $('#btn-collapse').addEventListener('click', () => setCollapsed(!$('#view-play').classList.contains('collapsed')));
+
+  // Handy: Bottom-Sheet am Griff hoch- und herunterwischen (Antippen klappt um)
+  {
+    const handle = $('#sheet-handle');
+    const sheet = $('.side-panel');
+    // Eingeklappt bleibt genau der Griff sichtbar – auch wenn sich die Höhe des Inhalts ändert
+    new ResizeObserver(() => {
+      sheet.style.setProperty('--sheet-shift', `${Math.max(0, sheet.offsetHeight - handle.offsetHeight)}px`);
+    }).observe(sheet);
+    let startY = null;
+    let base = 0;
+    let moved = 0;
+    handle.addEventListener('pointerdown', (e) => {
+      if (!isMobile()) return;
+      startY = e.clientY;
+      moved = 0;
+      const collapsed = $('#view-play').classList.contains('collapsed');
+      base = collapsed ? sheet.offsetHeight - handle.offsetHeight : 0;
+      sheet.style.transition = 'none';
+      handle.setPointerCapture(e.pointerId);
+    });
+    handle.addEventListener('pointermove', (e) => {
+      if (startY === null) return;
+      moved = e.clientY - startY;
+      const max = sheet.offsetHeight - handle.offsetHeight;
+      sheet.style.transform = `translateY(${Math.min(max, Math.max(0, base + moved))}px)`;
+    });
+    const end = () => {
+      if (startY === null) return;
+      startY = null;
+      sheet.style.transition = '';
+      sheet.style.transform = '';
+      const collapsed = $('#view-play').classList.contains('collapsed');
+      if (Math.abs(moved) < 8) setCollapsed(!collapsed); // Antippen
+      else if (moved < -30) setCollapsed(false);
+      else if (moved > 30) setCollapsed(true);
+    };
+    handle.addEventListener('pointerup', end);
+    handle.addEventListener('pointercancel', end);
+  }
 
   $('#btn-to-map').addEventListener('click', () => playPano && playPano.setVisible(false));
 
