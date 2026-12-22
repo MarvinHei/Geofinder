@@ -20,6 +20,18 @@ Die App läuft auf http://localhost:3000.
 
 Im Google-Cloud-Projekt muss die **Maps JavaScript API** aktiviert und ein Rechnungskonto hinterlegt sein. Den Key am besten per HTTP-Referrer auf die eigenen Adressen beschränken (z. B. `http://localhost:3000/*` und die Railway-Domain).
 
+## Auf Render bereitstellen (kostenlos)
+
+Das Repository enthält mit `render.yaml` eine fertige Konfiguration.
+
+1. Bei [Render](https://render.com) mit GitHub anmelden und **New → Blueprint** wählen.
+2. Dieses Repository verbinden. Render liest `render.yaml` und legt den Dienst `geofinder` im Free-Tarif an.
+3. Beim Anlegen den Wert für `GOOGLE_MAPS_API_KEY` eintragen.
+
+Danach ist die App unter einer `…onrender.com`-Adresse erreichbar. Jeder Push auf `main` löst eine neue Bereitstellung aus.
+
+Im Free-Tarif schläft der Dienst nach 15 Minuten ohne Aktivität ein; das Aufwachen dauert etwa eine Minute. Laufende Runden halten ihn wach.
+
 ## Auf Railway bereitstellen
 
 1. Bei [Railway](https://railway.com) **New Project → Deploy from GitHub repo** wählen und dieses Repository verbinden.

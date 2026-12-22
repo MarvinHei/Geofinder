@@ -1,0 +1,15 @@
+# Render-Blueprint: bei Render "New → Blueprint" wählen und dieses Repository verbinden.
+services:
+  - type: web
+    name: geofinder
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /
+    autoDeploy: true
+    envVars:
+      # Wird beim Anlegen abgefragt und nicht im Repository gespeichert.
+      - key: GOOGLE_MAPS_API_KEY
+        sync: false
