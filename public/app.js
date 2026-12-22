@@ -547,8 +547,6 @@
     const inStreetView = !!(playPano && playPano.getVisible());
     $('#btn-to-map').hidden = !inStreetView;
     $('.map-box').hidden = inStreetView; // Karten-Optionen nur auf der Karte
-    $('#play-hint').hidden = inStreetView;
-    $('#play-hint').textContent = 'Ziehe das Männchen (unten rechts) auf die Karte, um Street View zu öffnen.';
     $('#play-terms').classList.toggle('armed', inStreetView);
 
     $('#play-players').replaceChildren(...s.players.filter((p) => p.id !== s.you.id).map((p) =>
