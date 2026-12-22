@@ -179,15 +179,24 @@
       panControl: false,
     });
     coverageLayer = new google.maps.StreetViewCoverageLayer();
-    coverageLayer.setMap($('#toggle-coverage').checked ? playMap : null);
     // Sperrflächen: decken nicht erlaubte Länder samt blauer Abdeckung ab
     playMap.data.setStyle({
       fillColor: '#c9ced6', fillOpacity: 0.96,
       strokeColor: '#7d8794', strokeWeight: 1, clickable: false,
     });
+    syncMapLayers();
+    playPano.addListener('visible_changed', syncMapLayers);
     playPano.addListener('visible_changed', () => state && state.phase === 'playing' && render());
     playPano.addListener('visible_changed', checkCountryHere);
     playPano.addListener('position_changed', checkCountryHere);
+  }
+
+  // Solange Street View offen ist, ruhen die Karten-Ebenen darunter (spart Rechenarbeit)
+  function syncMapLayers() {
+    if (!playMap) return;
+    const onMap = !playPano.getVisible();
+    coverageLayer.setMap(onMap && $('#toggle-coverage').checked ? playMap : null);
+    playMap.data.setMap(onMap ? playMap : null);
   }
 
   // Länderregel: Street View in einem nicht erlaubten Land wird sofort wieder geschlossen.
@@ -896,7 +905,7 @@
   });
 
   $('#toggle-coverage').addEventListener('change', (e) => {
-    if (coverageLayer) coverageLayer.setMap(e.target.checked ? playMap : null);
+    syncMapLayers();
   });
 
   $('#btn-collapse').addEventListener('click', () => {
