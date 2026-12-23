@@ -2,6 +2,11 @@
 
 Multiplayer-Suchspiel auf Google Street View: Lobby erstellen, Suchbegriffe festlegen, in der Runde passende Szenen finden und speichern, danach gemeinsam abstimmen. Ohne Konto – jeder wählt seinen Namen selbst.
 
+Auf der Startseite lässt sich zwischen zwei Spielen wechseln:
+
+- **Geofinder** – Begriffe festlegen, passende Szenen in Street View finden, gemeinsam abstimmen.
+- **Earthspotter** – alle landen am selben zufälligen Ort in Street View und tippen auf der Karte, wo sie sind. Je näher der Tipp, desto mehr Punkte (bis zu 5000 pro Runde).
+
 ## Lokal starten
 
 ```

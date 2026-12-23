@@ -11,8 +11,12 @@
   <!-- Startseite -->
   <main id="view-home" class="view centered">
     <div class="card home-card">
-      <h1 class="logo"><span class="logo-pin"></span>Geofinder</h1>
-      <p class="muted">Einigt euch auf Begriffe, sucht sie auf Street View und stimmt gemeinsam über die Funde ab.</p>
+      <div id="mode-switch" class="mode-switch" role="group" aria-label="Spiel auswählen">
+        <button type="button" data-mode="finder">Geofinder</button>
+        <button type="button" data-mode="spotter">Earthspotter</button>
+      </div>
+      <h1 class="logo"><span class="logo-pin"></span><span class="game-name">Geofinder</span></h1>
+      <p id="home-tagline" class="muted"></p>
 
       <label for="home-name">Dein Name</label>
       <input id="home-name" type="text" maxlength="20" placeholder="z. B. Marie" autocomplete="off">
@@ -32,7 +36,7 @@
   <!-- Lobby -->
   <main id="view-lobby" class="view" hidden>
     <header class="topbar">
-      <h1 class="logo small"><span class="logo-pin"></span>Geofinder</h1>
+      <h1 class="logo small"><span class="logo-pin"></span><span class="game-name">Geofinder</span></h1>
       <div class="lobby-code">
         <span class="muted">Lobby</span>
         <strong id="lobby-code"></strong>
@@ -47,11 +51,31 @@
         <ul id="player-list" class="player-list"></ul>
 
         <h2>Einstellungen</h2>
-        <div class="setting">
+        <div class="setting only-finder">
           <label for="set-minutes">Zeitlimit</label>
           <input id="set-minutes" type="range" min="1" max="60" step="1" value="10">
           <output id="set-minutes-value" for="set-minutes" class="range-value"></output>
           <span id="set-minutes-text"></span>
+        </div>
+        <div class="setting only-spotter">
+          <label for="set-rounds">Runden</label>
+          <input id="set-rounds" type="range" min="1" max="10" step="1" value="5">
+          <output id="set-rounds-value" for="set-rounds" class="range-value"></output>
+          <span id="set-rounds-text"></span>
+        </div>
+        <div class="setting only-spotter">
+          <label for="set-seconds">Zeit pro Runde</label>
+          <input id="set-seconds" type="range" min="15" max="300" step="15" value="90">
+          <output id="set-seconds-value" for="set-seconds" class="range-value"></output>
+          <span id="set-seconds-text"></span>
+        </div>
+        <div class="setting only-spotter">
+          <label for="set-moving">Bewegen</label>
+          <select id="set-moving">
+            <option value="1">Erlaubt</option>
+            <option value="0">Nur umsehen</option>
+          </select>
+          <span id="set-moving-text"></span>
         </div>
         <div class="setting">
           <label for="set-country-mode">Länderregel</label>
@@ -62,7 +86,7 @@
           </select>
           <span id="set-country-text"></span>
         </div>
-        <div class="setting">
+        <div class="setting only-finder">
           <label for="set-progress">Fortschritt der anderen</label>
           <select id="set-progress">
             <option value="1">Sichtbar</option>
@@ -84,7 +108,17 @@
         <p id="lobby-hint" class="muted center-text"></p>
       </section>
 
-      <section class="card">
+      <section class="card only-spotter">
+        <h2>So läuft Earthspotter</h2>
+        <ol class="howto">
+          <li>Ihr landet alle am selben, zufälligen Ort in Street View.</li>
+          <li>Seht euch um und setzt auf der Karte einen Punkt, wo ihr euch vermutet.</li>
+          <li>Je näher der Tipp, desto mehr Punkte – bis zu 5000 pro Runde.</li>
+        </ol>
+        <p class="muted">Mit der Länderregel links legt der Host fest, aus welchen Ländern die Orte kommen.</p>
+      </section>
+
+      <section class="card only-finder">
         <h2>Suchbegriffe <span id="term-count" class="badge"></span></h2>
         <p id="term-intro" class="muted"></p>
         <form id="term-form" class="row">
@@ -133,6 +167,36 @@
     </div>
   </main>
 
+  <!-- Earthspotter: Ort erraten -->
+  <main id="view-spot" class="view fullscreen" hidden>
+    <div id="spot-pano" class="pano"></div>
+
+    <div class="spot-info">
+      <span id="spot-round" class="badge"></span>
+      <strong id="spot-timer">--:--</strong>
+      <span id="spot-score" class="muted"></span>
+      <button id="spot-home" class="btn small ghost" title="Zurück zum Startpunkt">Zum Start</button>
+      <button id="spot-end" class="btn small ghost" hidden>Runde beenden</button>
+    </div>
+
+    <div id="spot-guess" class="spot-guess">
+      <div id="spot-map" class="spot-map"></div>
+      <button id="spot-submit" class="btn primary wide" disabled>Tipp abgeben</button>
+      <p id="spot-status" class="muted center-text"></p>
+    </div>
+    <button id="spot-map-toggle" class="btn primary spot-map-toggle">Karte</button>
+
+    <div id="spot-reveal" class="spot-reveal" hidden>
+      <div id="spot-result-map" class="pano"></div>
+      <div class="spot-result-panel">
+        <h2 id="spot-reveal-title"></h2>
+        <ol id="spot-reveal-list" class="ranking"></ol>
+        <button id="spot-next" class="btn primary wide" hidden></button>
+        <p id="spot-reveal-hint" class="muted center-text"></p>
+      </div>
+    </div>
+  </main>
+
   <!-- Abstimmung -->
   <main id="view-vote" class="view fullscreen" hidden>
     <div id="vote-pano" class="pano"></div>
@@ -165,7 +229,7 @@
   <!-- Ergebnis -->
   <main id="view-results" class="view" hidden>
     <header class="topbar">
-      <h1 class="logo small"><span class="logo-pin"></span>Geofinder</h1>
+      <h1 class="logo small"><span class="logo-pin"></span><span class="game-name">Geofinder</span></h1>
       <div class="lobby-code"><span class="muted">Ergebnis der Runde</span></div>
       <button id="btn-leave2" class="btn small ghost">Verlassen</button>
     </header>
@@ -177,7 +241,7 @@
         <p id="results-hint" class="muted center-text"></p>
       </section>
       <section class="card">
-        <h2>Alle Funde</h2>
+        <h2 id="result-title">Alle Funde</h2>
         <ul id="result-items" class="result-items"></ul>
         <p id="result-empty" class="muted center-text" hidden>Keine Begriffe.</p>
       </section>

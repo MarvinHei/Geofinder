@@ -421,17 +421,268 @@
     viewerIndex = -1;
   }
 
+  // ---------- Earthspotter ----------
+
+  // Länder mit brauchbarer Street-View-Abdeckung – daraus werden ohne Länderregel die Orte gezogen
+  const SPOT_COUNTRIES = ('US CA MX GT CO EC PE BO CL AR UY BR GB IE IS PT ES FR BE NL LU DE CH AT IT MT DK NO SE FI EE LV LT '
+    + 'PL CZ SK HU SI HR RS ME MK AL GR BG RO UA TR IL JO AE IN LK BD KG MN TH KH MY SG ID PH TW JP KR '
+    + 'ZA LS SZ BW KE UG RW GH SN NG TN AU NZ').split(' ');
+  const PLAYER_COLORS = ['#ffb347', '#5cc8ff', '#ef6461', '#b78cff', '#4cc38a', '#ff8ad1', '#f5e960', '#7fa6ff', '#ff9f6b', '#9be37a', '#d0d5dd', '#c08457'];
+
+  const formatKm = (km) => (km < 1 ? `${Math.round(km * 1000)} m`
+    : km < 100 ? `${km.toFixed(1).replace('.', ',')} km` : `${Math.round(km).toLocaleString('de-DE')} km`);
+
+  function randomPointIn(country) {
+    // größere Landesteile häufiger wählen als kleine Inseln
+    const polys = country.polys;
+    const weights = polys.map((poly) => poly[0].length);
+    let pick = Math.random() * weights.reduce((a, b) => a + b, 0);
+    let poly = polys[0];
+    for (let i = 0; i < polys.length; i++) { pick -= weights[i]; if (pick <= 0) { poly = polys[i]; break; } }
+    let minX = 180, minY = 90, maxX = -180, maxY = -90;
+    for (const [x, y] of poly[0]) {
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+    }
+    for (let i = 0; i < 40; i++) {
+      const lng = minX + Math.random() * (maxX - minX);
+      const lat = minY + Math.random() * (maxY - minY);
+      let inside = false;
+      for (const ring of poly) if (inRing(ring, lng, lat)) inside = !inside;
+      if (inside) return { lat, lng };
+    }
+    return null;
+  }
+
+  // Sucht zufällige Orte mit offizieller Street-View-Abdeckung (läuft im Browser des Hosts)
+  async function pickSpots(n) {
+    await loadBorders();
+    if (!borderIndex) return [];
+    const sv = new google.maps.StreetViewService();
+    const strict = state.settings.countryMode === 'allow';
+    const pool = borderIndex.filter((c) => c.iso2 && countryAllowed(c.iso2) && (strict || SPOT_COUNTRIES.includes(c.iso2)));
+    if (!pool.length) return [];
+    const weight = (c) => Math.sqrt((c.box[2] - c.box[0]) * (c.box[3] - c.box[1])) + 2;
+    const total = pool.reduce((a, c) => a + weight(c), 0);
+    const spots = [];
+    for (let tries = 0; spots.length < n && tries < n * 30; tries++) {
+      let pick = Math.random() * total;
+      let country = pool[0];
+      for (const c of pool) { pick -= weight(c); if (pick <= 0) { country = c; break; } }
+      const point = randomPointIn(country);
+      if (!point) continue;
+      try {
+        const { data } = await sv.getPanorama({
+          location: point, radius: 30000,
+          preference: google.maps.StreetViewPreference.NEAREST,
+          sources: [google.maps.StreetViewSource.OUTDOOR],
+        });
+        const lat = data.location.latLng.lat();
+        const lng = data.location.latLng.lng();
+        const code = countryAt(lat, lng);
+        if (code && !countryAllowed(code)) continue;
+        if (!data.links || !data.links.length) continue; // einzelne 360°-Fotos auslassen
+        if (!/Google/i.test(data.copyright || '')) continue; // nur offizielle Aufnahmen, keine Nutzerfotos
+        if (spots.some((sp) => distanceMeters(sp, { lat, lng }) < 20000)) continue;
+        spots.push({ pano: data.location.pano, lat, lng });
+      } catch { /* hier gibt es kein Street View – weiter */ }
+    }
+    return spots;
+  }
+
+  let picking = false;
+  async function startSpotterGame() {
+    if (picking) return;
+    picking = true;
+    render();
+    try {
+      await mapsReady;
+      const locations = await pickSpots(state.settings.rounds);
+      if (!state || state.phase !== 'lobby') return;
+      if (locations.length < state.settings.rounds) {
+        toast('Es wurden nicht genug Orte mit Street View gefunden – lockere die Länderregel.');
+        return;
+      }
+      socket.emit('game:start', { locations }, (res) => res && res.error && toast(res.error));
+    } catch {
+      toast(mapsError || 'Google Maps konnte nicht geladen werden.');
+    } finally {
+      picking = false;
+      render();
+    }
+  }
+
+  let spotPano = null;
+  let spotMap = null;
+  let spotMarker = null;
+  let spotStart = null; // Start-Panorama der Runde
+  let spotKey = null;
+  let resultMap = null;
+  let resultKey = null;
+  let resultOverlays = [];
+
+  function placeSpotMarker(pos) {
+    if (!spotMarker) spotMarker = new google.maps.Marker({ map: spotMap, position: pos });
+    else { spotMarker.setPosition(pos); spotMarker.setMap(spotMap); }
+    render();
+  }
+
+  function setupSpotRound() {
+    const sp = state.spot;
+    const moving = state.settings.moving;
+    if (!spotPano) {
+      spotPano = new google.maps.StreetViewPanorama($('#spot-pano'), {
+        addressControl: false, showRoadLabels: false, fullscreenControl: false,
+        motionTracking: false, motionTrackingControl: false, enableCloseButton: false,
+        zoomControl: false, panControl: false,
+      });
+      // „Nur umsehen“: jeder Schritt wird sofort zurückgenommen
+      spotPano.addListener('pano_changed', () => {
+        if (state && state.phase === 'playing' && state.spot && !state.settings.moving
+          && spotStart && spotPano.getPano() !== spotStart) spotPano.setPano(spotStart);
+      });
+      spotMap = new google.maps.Map($('#spot-map'), {
+        center: { lat: 25, lng: 10 }, zoom: 1, minZoom: 1,
+        disableDefaultUI: true, zoomControl: true, clickableIcons: false,
+        gestureHandling: 'greedy', draggableCursor: 'crosshair',
+      });
+      spotMap.addListener('click', (e) => {
+        if (!state || state.phase !== 'playing' || !state.spot || state.spot.myGuess) return;
+        placeSpotMarker({ lat: e.latLng.lat(), lng: e.latLng.lng() });
+      });
+    }
+    spotStart = sp.pano;
+    spotPano.setOptions({ linksControl: moving, clickToGo: moving });
+    spotPano.setPano(sp.pano);
+    spotPano.setPov({ heading: Math.floor(Math.random() * 360), pitch: 0 });
+    spotPano.setZoom(0);
+    spotPano.setVisible(true);
+    if (spotMarker) spotMarker.setMap(null);
+    spotMap.setCenter({ lat: 25, lng: 10 });
+    spotMap.setZoom(1);
+    if (sp.myGuess) placeSpotMarker(sp.myGuess); // nach dem Neuladen
+    $('#spot-guess').classList.remove('open');
+    render();
+  }
+
+  function renderSpot() {
+    const s = state;
+    const sp = s.spot;
+    const me = s.players.find((p) => p.id === s.you.id);
+    $('#spot-round').textContent = `Runde ${sp.round}/${sp.total}`;
+    $('#spot-score').textContent = `${(me ? me.score : 0).toLocaleString('de-DE')} Punkte`;
+
+    if (s.phase === 'playing') {
+      $('#spot-reveal').hidden = true;
+      resultKey = null;
+      const key = `${s.round}:${sp.round}`;
+      if (key !== spotKey) {
+        spotKey = key;
+        mapsReady.then(() => state && state.spot && state.phase === 'playing' && setupSpotRound()).catch(() => toast(mapsError || 'Google Maps fehlt.'));
+      }
+      const active = s.players.filter((p) => p.connected);
+      const guessed = active.filter((p) => p.guessed).length;
+      const hasMarker = !!(spotMarker && spotMarker.getMap());
+      $('#spot-submit').hidden = !!sp.myGuess;
+      $('#spot-submit').disabled = !hasMarker;
+      $('#spot-status').textContent = sp.myGuess
+        ? `Tipp abgegeben – warte auf die anderen (${guessed}/${active.length}).`
+        : (hasMarker ? '' : 'Klicke auf die Karte, um deinen Tipp zu setzen.');
+      $('#spot-home').hidden = !s.settings.moving;
+      $('#spot-end').hidden = !s.you.isHost;
+      $('#spot-map-toggle').hidden = false;
+      $('#spot-guess').hidden = false;
+      updateTimer();
+      return;
+    }
+
+    // Auflösung
+    $('#spot-reveal').hidden = false;
+    $('#spot-timer').textContent = '--:--';
+    const ans = sp.answer;
+    $('#spot-reveal-title').replaceChildren(`Runde ${sp.round}/${sp.total}`, flag(ans.countryCode, ans.country) || '',
+      el('span', { class: 'muted', textContent: ans.country || '' }));
+    const colorOf = (id) => PLAYER_COLORS[Math.max(0, s.players.findIndex((p) => p.id === id)) % PLAYER_COLORS.length];
+    $('#spot-reveal-list').replaceChildren(...sp.guesses.map((g) =>
+      el('li', {},
+        el('span', { class: 'dot', style: `background:${colorOf(g.playerId)}` }),
+        el('span', { class: 'name', textContent: g.name + (g.playerId === s.you.id ? ' (Du)' : '') }),
+        el('span', { class: 'dist', textContent: g.km === null ? 'kein Tipp' : formatKm(g.km) }),
+        el('span', { class: 'points', textContent: `+${g.points.toLocaleString('de-DE')}` }))));
+    $('#spot-next').hidden = !s.you.isHost;
+    $('#spot-next').textContent = sp.last ? 'Zum Ergebnis' : 'Nächste Runde';
+    const host = s.players.find((p) => p.isHost);
+    $('#spot-reveal-hint').textContent = s.you.isHost ? '' : `${host ? host.name : 'Der Host'} startet die nächste Runde.`;
+
+    const key = `${s.round}:${sp.round}`;
+    if (key === resultKey) return;
+    resultKey = key;
+    mapsReady.then(() => {
+      if (!resultMap) {
+        resultMap = new google.maps.Map($('#spot-result-map'), {
+          center: ans, zoom: 3, minZoom: 1, disableDefaultUI: true, zoomControl: true,
+          clickableIcons: false, gestureHandling: 'greedy',
+        });
+      }
+      for (const o of resultOverlays) o.setMap(null);
+      resultOverlays = [];
+      const bounds = new google.maps.LatLngBounds();
+      bounds.extend(ans);
+      resultOverlays.push(new google.maps.Marker({
+        map: resultMap, position: ans, zIndex: 10, title: 'Gesuchter Ort',
+        icon: { path: google.maps.SymbolPath.CIRCLE, scale: 11, fillColor: '#4cc38a', fillOpacity: 1, strokeColor: '#ffffff', strokeWeight: 3 },
+        label: { text: '★', color: '#06301c', fontSize: '13px' },
+      }));
+      for (const g of sp.guesses) {
+        if (g.km === null) continue;
+        const pos = { lat: g.lat, lng: g.lng };
+        const color = colorOf(g.playerId);
+        bounds.extend(pos);
+        resultOverlays.push(new google.maps.Polyline({
+          map: resultMap, path: [pos, ans], geodesic: true, strokeColor: color, strokeOpacity: 0.9, strokeWeight: 2,
+        }));
+        resultOverlays.push(new google.maps.Marker({
+          map: resultMap, position: pos, title: `${g.name}: ${formatKm(g.km)}`,
+          icon: { path: google.maps.SymbolPath.CIRCLE, scale: 9, fillColor: color, fillOpacity: 1, strokeColor: '#0f1720', strokeWeight: 2 },
+          label: { text: (g.name[0] || '?').toUpperCase(), color: '#0f1720', fontSize: '11px', fontWeight: '700' },
+        }));
+      }
+      if (sp.guesses.some((g) => g.km !== null)) resultMap.fitBounds(bounds, 70);
+      else { resultMap.setCenter(ans); resultMap.setZoom(5); }
+    }).catch(() => toast(mapsError || 'Google Maps fehlt.'));
+  }
+
+  // ---------- Spielwahl (Startseite) ----------
+
+  const MODES = {
+    finder: { name: 'Geofinder', tagline: 'Einigt euch auf Begriffe, sucht sie auf Street View und stimmt gemeinsam über die Funde ab.' },
+    spotter: { name: 'Earthspotter', tagline: 'Ihr landet irgendwo auf der Welt in Street View und tippt auf der Karte, wo ihr seid. Je näher, desto mehr Punkte.' },
+  };
+  let homeMode = localStorage.getItem('gf-mode') === 'spotter' ? 'spotter' : 'finder';
+
+  function applyMode() {
+    const mode = state ? state.mode : homeMode;
+    document.body.dataset.mode = mode;
+    document.title = MODES[mode].name;
+    for (const n of document.querySelectorAll('.game-name')) n.textContent = MODES[mode].name;
+    $('#home-tagline').textContent = MODES[mode].tagline;
+    for (const b of document.querySelectorAll('#mode-switch button')) b.classList.toggle('active', b.dataset.mode === mode);
+  }
+
   // ---------- Rendering ----------
 
   function render() {
+    applyMode();
     if (!state) {
       showView('view-home');
       return;
     }
-    const views = { lobby: 'view-lobby', playing: 'view-play', voting: 'view-vote', results: 'view-results' };
+    const spotter = state.mode === 'spotter';
+    const views = { lobby: 'view-lobby', playing: spotter ? 'view-spot' : 'view-play', reveal: 'view-spot', voting: 'view-vote', results: 'view-results' };
     showView(views[state.phase]);
     if (state.phase === 'lobby') renderLobby();
-    if (state.phase === 'playing') renderPlay();
+    if (spotter && (state.phase === 'playing' || state.phase === 'reveal')) renderSpot();
+    if (!spotter && state.phase === 'playing') renderPlay();
     if (state.phase === 'voting') renderVote();
     if (state.phase === 'results') renderResults();
     else if (!$('#viewer').hidden) closeViewer();
@@ -474,11 +725,32 @@
     $('#set-progress-text').hidden = s.you.isHost;
     $('#set-progress-text').textContent = s.settings.showProgress ? 'Sichtbar' : 'Verborgen';
 
+    // Earthspotter-Einstellungen
+    const spotter = s.mode === 'spotter';
+    const secText = (sec) => (sec < 60 ? `${sec} Sekunden` : sec % 60 ? `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')} Minuten` : minutesText(sec / 60));
+    for (const [id, value, text] of [
+      ['rounds', s.settings.rounds, s.settings.rounds === 1 ? '1 Runde' : `${s.settings.rounds} Runden`],
+      ['seconds', s.settings.roundSeconds, secText(s.settings.roundSeconds)],
+    ]) {
+      const input = $(`#set-${id}`);
+      input.hidden = !s.you.isHost;
+      $(`#set-${id}-value`).hidden = !s.you.isHost;
+      $(`#set-${id}-text`).hidden = s.you.isHost;
+      $(`#set-${id}-text`).textContent = text;
+      if (!sliding) { input.value = String(value); $(`#set-${id}-value`).textContent = text; }
+    }
+    const moveSel = $('#set-moving');
+    moveSel.hidden = !s.you.isHost;
+    if (document.activeElement !== moveSel) moveSel.value = s.settings.moving ? '1' : '0';
+    $('#set-moving-text').hidden = s.you.isHost;
+    $('#set-moving-text').textContent = s.settings.moving ? 'Erlaubt' : 'Nur umsehen';
+
     $('#btn-start').hidden = !s.you.isHost;
-    $('#btn-start').disabled = s.terms.length === 0;
+    $('#btn-start').disabled = spotter ? picking : s.terms.length === 0;
+    $('#btn-start').textContent = spotter && picking ? 'Orte werden gesucht …' : 'Runde starten';
     const host = s.players.find((p) => p.isHost);
     $('#lobby-hint').textContent = s.you.isHost
-      ? (s.terms.length === 0 ? 'Legt mindestens einen Begriff fest.' : '')
+      ? (!spotter && s.terms.length === 0 ? 'Legt mindestens einen Begriff fest.' : '')
       : `Warte, bis ${host ? host.name : 'der Host'} die Runde startet …`;
 
     $('#term-count').textContent = s.terms.length;
@@ -620,9 +892,32 @@
       return el('li', { class: p.score === top && top > 0 ? 'first' : '' },
         el('span', { class: 'place', textContent: `${place}.` }),
         el('span', { class: 'name', textContent: p.name + (p.id === s.you.id ? ' (Du)' : '') }),
-        el('span', { class: 'points', title: `${p.found} eingereicht, ${p.score} nach Abstimmung`, textContent: `${p.score} ${p.score === 1 ? 'Punkt' : 'Punkte'}` }),
+        el('span', { class: 'points', title: s.mode === 'spotter' ? '' : `${p.found} eingereicht, ${p.score} nach Abstimmung`, textContent: `${p.score.toLocaleString('de-DE')} ${p.score === 1 ? 'Punkt' : 'Punkte'}` }),
         el('span', { class: 'submitted', textContent: `${p.found} eingereicht` }));
     }));
+
+    $('#result-title').textContent = s.mode === 'spotter' ? 'Runden' : 'Alle Funde';
+    if (s.mode === 'spotter') {
+      for (const li of document.querySelectorAll('#ranking .submitted')) li.remove();
+      $('#result-empty').hidden = true;
+      const rounds = [];
+      (s.spotHistory || []).forEach((round, i) => {
+        rounds.push(el('li', { class: 'term-head' },
+          el('strong', {}, `Runde ${i + 1} `, flag(round.answer.countryCode, round.answer.country) || ''),
+          el('span', { class: 'muted', textContent: round.answer.country || '' })));
+        for (const g of round.guesses) {
+          rounds.push(el('li', {},
+            el('span', { class: 'what', textContent: g.name }),
+            el('span', { class: 'muted', textContent: g.km === null ? 'kein Tipp' : formatKm(g.km) }),
+            el('strong', { textContent: `${g.points.toLocaleString('de-DE')}` })));
+        }
+      });
+      $('#result-items').replaceChildren(...rounds);
+      $('#btn-restart').hidden = !s.you.isHost;
+      const h = s.players.find((p) => p.isHost);
+      $('#results-hint').textContent = s.you.isHost ? '' : `${h ? h.name : 'Der Host'} kann eine neue Runde starten.`;
+      return;
+    }
 
     // Funde nach Begriff gruppiert, mit Anzahl der Spieler, die ihn eingereicht haben
     $('#result-empty').hidden = s.terms.length > 0;
@@ -656,8 +951,11 @@
     if (!state || state.phase !== 'playing' || !state.endsAt) return;
     const left = Math.max(0, Math.ceil((state.endsAt - (Date.now() + clockOffset)) / 1000));
     const t = $('#timer');
-    t.textContent = `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}`;
+    const text = `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}`;
+    t.textContent = text;
     t.classList.toggle('low', left <= 30);
+    $('#spot-timer').textContent = text;
+    $('#spot-timer').classList.toggle('low', left <= 10);
   }
   setInterval(updateTimer, 250);
 
@@ -666,7 +964,8 @@
   socket.on('state', (s) => {
     clockOffset = s.serverNow - Date.now();
     state = s;
-    if (s.phase === 'playing' && prevPhase !== 'playing') enterPlay();
+    if (s.mode === 'finder' && s.phase === 'playing' && prevPhase !== 'playing') enterPlay();
+    if (s.phase !== 'playing' && s.phase !== 'reveal') { spotKey = null; resultKey = null; }
     if (s.phase === 'voting' && prevPhase === 'playing') toast('Runde vorbei! Jetzt wird abgestimmt.');
     if (s.phase !== 'voting') voteKey = null;
     prevPhase = s.phase;
@@ -743,7 +1042,7 @@
 
   $('#btn-create').addEventListener('click', () => {
     const name = readName();
-    if (name) socket.emit('lobby:create', { name }, (res) => joined(res, name));
+    if (name) socket.emit('lobby:create', { name, mode: homeMode }, (res) => joined(res, name));
   });
 
   $('#join-form').addEventListener('submit', (e) => {
@@ -876,6 +1175,7 @@
   });
 
   $('#btn-start').addEventListener('click', () => {
+    if (state.mode === 'spotter') return startSpotterGame();
     socket.emit('game:start', {}, (res) => res && res.error && toast(res.error));
   });
 
@@ -987,6 +1287,39 @@
     if ($('#viewer').hidden) return;
     if (e.key === 'Escape') closeViewer();
   });
+
+  // Earthspotter: Spielwahl, Einstellungen, Tipp
+  $('#mode-switch').addEventListener('click', (e) => {
+    const mode = e.target.dataset.mode;
+    if (!mode) return;
+    homeMode = mode;
+    localStorage.setItem('gf-mode', mode);
+    applyMode();
+  });
+  for (const [id, key, label] of [
+    ['rounds', 'rounds', (v) => (v === 1 ? '1 Runde' : `${v} Runden`)],
+    ['seconds', 'roundSeconds', (v) => (v < 60 ? `${v} Sekunden` : v % 60 ? `${Math.floor(v / 60)}:${String(v % 60).padStart(2, '0')} Minuten` : v === 60 ? '1 Minute' : `${v / 60} Minuten`)],
+  ]) {
+    $(`#set-${id}`).addEventListener('input', (e) => {
+      sliding = true;
+      $(`#set-${id}-value`).textContent = label(Number(e.target.value));
+    });
+    $(`#set-${id}`).addEventListener('change', (e) => {
+      sliding = false;
+      socket.emit('settings:update', { [key]: Number(e.target.value) });
+    });
+  }
+  $('#set-moving').addEventListener('change', (e) => socket.emit('settings:update', { moving: e.target.value === '1' }));
+  $('#spot-submit').addEventListener('click', () => {
+    if (!spotMarker || !spotMarker.getMap()) return;
+    const p = spotMarker.getPosition();
+    socket.emit('spot:guess', { lat: p.lat(), lng: p.lng() });
+    $('#spot-guess').classList.remove('open');
+  });
+  $('#spot-map-toggle').addEventListener('click', () => $('#spot-guess').classList.toggle('open'));
+  $('#spot-home').addEventListener('click', () => spotPano && spotStart && spotPano.setPano(spotStart));
+  $('#spot-end').addEventListener('click', () => socket.emit('game:end'));
+  $('#spot-next').addEventListener('click', () => socket.emit('spot:next'));
 
   // ---------- Start ----------
 

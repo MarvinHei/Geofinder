@@ -126,17 +126,19 @@ function cleanName(name) {
   return String(name || '').replace(/\s+/g, ' ').trim().slice(0, 20);
 }
 
-function createLobby() {
+function createLobby(mode) {
   const lobby = {
     code: newCode(),
+    mode: mode === 'spotter' ? 'spotter' : 'finder', // finder = Geofinder, spotter = Earthspotter
+    spot: null, // Earthspotter: { locations, index, guesses, history, totals }
     hostId: null,
-    phase: 'lobby', // lobby | playing | voting | results
+    phase: 'lobby', // lobby | playing | voting (Geofinder) | reveal (Earthspotter) | results
     round: 0,
     players: new Map(),
     terms: [],
     suggestions: [], // Vorschläge der Mitspieler, die der Host übernehmen oder ablehnen kann
     // countryMode: all | allow (nur diese Länder) | block (diese Länder nicht); countries: ISO-Codes
-    settings: { minutes: 10, countryMode: 'all', countries: [], showProgress: true },
+    settings: { minutes: 10, countryMode: 'all', countries: [], showProgress: true, rounds: 5, roundSeconds: 90, moving: true },
     endsAt: null,
     roundTimer: null,
     captures: {}, // playerId -> termId -> view
@@ -157,6 +159,10 @@ function addPlayer(lobby, name) {
 function scores(lobby) {
   const result = {};
   for (const p of lobby.players.values()) result[p.id] = 0;
+  if (lobby.mode === 'spotter') {
+    if (lobby.spot) for (const [id, pts] of Object.entries(lobby.spot.totals)) if (result[id] !== undefined) result[id] = pts;
+    return result;
+  }
   if (lobby.voting) {
     for (const r of lobby.voting.results) {
       if (r.accepted && result[r.playerId] !== undefined) result[r.playerId] += r.bonus ? 2 : 1;
@@ -176,6 +182,7 @@ function stateFor(lobby, pid) {
   const playerName = (id) => (lobby.players.get(id) || {}).name || '?';
 
   const state = {
+    mode: lobby.mode,
     code: lobby.code,
     phase: lobby.phase,
     round: lobby.round,
@@ -187,6 +194,7 @@ function stateFor(lobby, pid) {
       connected: p.connected,
       isHost: p.id === lobby.hostId,
       done: p.done,
+      guessed: !!(lobby.spot && lobby.phase === 'playing' && lobby.spot.guesses[p.id]),
       // Fortschritt der anderen bleibt während der Suche verborgen, wenn der Host das so eingestellt hat
       found: lobby.phase === 'playing' && !lobby.settings.showProgress && p.id !== pid
         ? null : Object.keys(lobby.captures[p.id] || {}).length,
@@ -198,7 +206,31 @@ function stateFor(lobby, pid) {
     endsAt: lobby.endsAt,
   };
 
-  if (lobby.phase === 'playing') {
+  if (lobby.mode === 'spotter' && lobby.spot) {
+    const sp = lobby.spot;
+    const withNames = (round) => ({
+      answer: round.answer,
+      guesses: round.guesses.map((g) => ({ ...g, name: playerName(g.playerId) })),
+    });
+    const loc = sp.locations[sp.index];
+    if (lobby.phase === 'playing') {
+      // Die Koordinaten des Ortes bleiben bis zur Auflösung auf dem Server
+      state.spot = {
+        round: sp.index + 1, total: sp.locations.length, pano: loc.pano,
+        myGuess: sp.guesses[pid] || null,
+      };
+    }
+    if (lobby.phase === 'reveal') {
+      state.spot = {
+        round: sp.index + 1, total: sp.locations.length, pano: loc.pano,
+        last: sp.index + 1 >= sp.locations.length,
+        ...withNames(sp.history[sp.history.length - 1]),
+      };
+    }
+    if (lobby.phase === 'results') state.spotHistory = sp.history.map(withNames);
+  }
+
+  if (lobby.mode === 'finder' && lobby.phase === 'playing') {
     // termId -> Land (leer, solange noch nicht ermittelt)
     state.myCaptures = Object.fromEntries(
       Object.entries(lobby.captures[pid] || {}).map(([termId, view]) =>
@@ -292,6 +324,80 @@ function startGame(lobby) {
   clearTimeout(lobby.roundTimer);
   lobby.roundTimer = setTimeout(() => endRound(lobby, 'Zeit abgelaufen'), lobby.settings.minutes * 60 * 1000);
   console.log(`[${lobby.code}] Runde ${lobby.round} gestartet: ${lobby.settings.minutes} min, ${lobby.players.size} Spieler`);
+}
+
+// ---------- Earthspotter: Ort erraten ----------
+
+function haversineKm(a, b) {
+  const rad = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * rad;
+  const dLng = (b.lng - a.lng) * rad;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+/** 5000 Punkte für einen Volltreffer, danach fällt die Punktzahl mit der Entfernung ab. */
+const spotPoints = (km) => (km < 0.15 ? 5000 : Math.round(5000 * Math.exp(-km / 2000)));
+
+function startSpotter(lobby, locations) {
+  lobby.round += 1;
+  lobby.spot = { locations, index: -1, guesses: {}, history: [], totals: {} };
+  for (const p of lobby.players.values()) p.done = false;
+  console.log(`[${lobby.code}] Earthspotter gestartet: ${locations.length} Runden, ${lobby.players.size} Spieler`);
+  nextSpot(lobby);
+}
+
+function nextSpot(lobby) {
+  const sp = lobby.spot;
+  sp.index += 1;
+  clearTimeout(lobby.roundTimer);
+  lobby.roundTimer = null;
+  lobby.endsAt = null;
+  if (sp.index >= sp.locations.length) {
+    sp.index = sp.locations.length - 1;
+    lobby.phase = 'results';
+    return;
+  }
+  sp.guesses = {};
+  lobby.phase = 'playing';
+  const ms = lobby.settings.roundSeconds * 1000;
+  lobby.endsAt = Date.now() + ms;
+  lobby.roundTimer = setTimeout(() => {
+    revealSpot(lobby);
+    broadcast(lobby);
+  }, ms);
+}
+
+function revealSpot(lobby) {
+  if (lobby.mode !== 'spotter' || lobby.phase !== 'playing') return;
+  const sp = lobby.spot;
+  clearTimeout(lobby.roundTimer);
+  lobby.roundTimer = null;
+  lobby.endsAt = null;
+  lobby.phase = 'reveal';
+  const loc = sp.locations[sp.index];
+  const code = countryAt(loc.lat, loc.lng);
+  const guesses = [...lobby.players.values()].map((p) => {
+    const g = sp.guesses[p.id];
+    if (!g) return { playerId: p.id, lat: null, lng: null, km: null, points: 0 };
+    const km = haversineKm(loc, g);
+    return { playerId: p.id, lat: g.lat, lng: g.lng, km, points: spotPoints(km) };
+  }).sort((a, b) => b.points - a.points);
+  for (const g of guesses) sp.totals[g.playerId] = (sp.totals[g.playerId] || 0) + g.points;
+  sp.history.push({
+    answer: { lat: loc.lat, lng: loc.lng, country: code ? countryInfo(code).name : '', countryCode: code },
+    guesses,
+  });
+}
+
+function checkAllGuessed(lobby) {
+  if (lobby.mode !== 'spotter' || lobby.phase !== 'playing') return false;
+  const active = [...lobby.players.values()].filter((p) => p.connected);
+  if (active.length > 0 && active.every((p) => lobby.spot.guesses[p.id])) {
+    revealSpot(lobby);
+    return true;
+  }
+  return false;
 }
 
 function endRound(lobby, reason) {
@@ -454,10 +560,10 @@ io.on('connection', (socket) => {
     if (!lobby.hostId) lobby.hostId = player.id;
   }
 
-  socket.on('lobby:create', ({ name } = {}, cb) => {
+  socket.on('lobby:create', ({ name, mode } = {}, cb) => {
     name = cleanName(name);
     if (!name) return reply(cb, { error: 'Bitte gib einen Namen ein.' });
-    const lobby = createLobby();
+    const lobby = createLobby(mode);
     const player = addPlayer(lobby, name);
     attach(lobby, player);
     reply(cb, { code: lobby.code, playerId: player.id });
@@ -572,7 +678,7 @@ io.on('connection', (socket) => {
     broadcast(c.lobby);
   });
 
-  socket.on('settings:update', ({ minutes, countryMode, countries, showProgress } = {}) => {
+  socket.on('settings:update', ({ minutes, countryMode, countries, showProgress, rounds, roundSeconds, moving } = {}) => {
     const c = ctx();
     if (!c || c.lobby.phase !== 'lobby' || c.lobby.hostId !== c.player.id) return;
     const settings = c.lobby.settings;
@@ -582,15 +688,35 @@ io.on('connection', (socket) => {
     }
     if (['all', 'allow', 'block'].includes(countryMode)) settings.countryMode = countryMode;
     if (typeof showProgress === 'boolean') settings.showProgress = showProgress;
+    if (typeof moving === 'boolean') settings.moving = moving;
+    if (rounds !== undefined) {
+      rounds = Math.round(Number(rounds));
+      if (Number.isFinite(rounds) && rounds >= 1 && rounds <= 10) settings.rounds = rounds;
+    }
+    if (roundSeconds !== undefined) {
+      roundSeconds = Math.round(Number(roundSeconds));
+      if (Number.isFinite(roundSeconds) && roundSeconds >= 15 && roundSeconds <= 600) settings.roundSeconds = roundSeconds;
+    }
     if (Array.isArray(countries)) {
       settings.countries = [...new Set(countries.filter((x) => typeof x === 'string' && /^[A-Z]{2}$/.test(x)))].slice(0, 260);
     }
     broadcast(c.lobby);
   });
 
-  socket.on('game:start', (_ = {}, cb) => {
+  socket.on('game:start', ({ locations } = {}, cb) => {
     const c = ctx();
     if (!c || c.lobby.phase !== 'lobby' || c.lobby.hostId !== c.player.id) return;
+    if (c.lobby.mode === 'spotter') {
+      // Die Orte sucht der Browser des Hosts über Street View und schickt sie mit
+      const num = (x, max) => typeof x === 'number' && Number.isFinite(x) && Math.abs(x) <= max;
+      const clean = (Array.isArray(locations) ? locations : [])
+        .filter((l) => l && typeof l.pano === 'string' && l.pano.length > 0 && l.pano.length <= 200 && num(l.lat, 90) && num(l.lng, 180))
+        .map((l) => ({ pano: l.pano, lat: l.lat, lng: l.lng }));
+      if (clean.length !== c.lobby.settings.rounds) return reply(cb, { error: 'Es konnten nicht genug Orte gefunden werden.' });
+      startSpotter(c.lobby, clean);
+      reply(cb, {});
+      return broadcast(c.lobby);
+    }
     if (c.lobby.terms.length === 0) return reply(cb, { error: 'Legt zuerst mindestens einen Begriff fest.' });
     if (c.lobby.settings.countryMode === 'allow' && c.lobby.settings.countries.length === 0) {
       return reply(cb, { error: 'Wähle mindestens ein erlaubtes Land aus.' });
@@ -664,7 +790,7 @@ io.on('connection', (socket) => {
 
   socket.on('player:done', ({ done } = {}) => {
     const c = ctx();
-    if (!c || c.lobby.phase !== 'playing') return;
+    if (!c || c.lobby.phase !== 'playing' || c.lobby.mode !== 'finder') return;
     c.player.done = !!done;
     if (!checkAllDone(c.lobby)) broadcast(c.lobby);
   });
@@ -672,7 +798,28 @@ io.on('connection', (socket) => {
   socket.on('game:end', () => {
     const c = ctx();
     if (!c || c.lobby.phase !== 'playing' || c.lobby.hostId !== c.player.id) return;
+    if (c.lobby.mode === 'spotter') {
+      revealSpot(c.lobby);
+      return broadcast(c.lobby);
+    }
     endRound(c.lobby, 'vom Host beendet');
+  });
+
+  socket.on('spot:guess', ({ lat, lng } = {}) => {
+    const c = ctx();
+    if (!c || c.lobby.mode !== 'spotter' || c.lobby.phase !== 'playing') return;
+    const num = (x, max) => typeof x === 'number' && Number.isFinite(x) && Math.abs(x) <= max;
+    if (!num(lat, 90) || !num(lng, 180) || c.lobby.spot.guesses[c.player.id]) return;
+    c.lobby.spot.guesses[c.player.id] = { lat, lng };
+    checkAllGuessed(c.lobby);
+    broadcast(c.lobby);
+  });
+
+  socket.on('spot:next', () => {
+    const c = ctx();
+    if (!c || c.lobby.mode !== 'spotter' || c.lobby.phase !== 'reveal' || c.lobby.hostId !== c.player.id) return;
+    nextSpot(c.lobby);
+    broadcast(c.lobby);
   });
 
   socket.on('vote:cast', ({ accept } = {}) => {
@@ -706,6 +853,7 @@ io.on('connection', (socket) => {
     if (!c || c.lobby.phase !== 'results' || c.lobby.hostId !== c.player.id) return;
     const lobby = c.lobby;
     lobby.phase = 'lobby';
+    lobby.spot = null;
     lobby.captures = {};
     lobby.voting = null;
     // Wer nicht mehr verbunden ist, fliegt beim Zurückkehren in die Lobby raus
