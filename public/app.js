@@ -142,6 +142,9 @@
     box.hidden = !mapsError;
   }
 
+  // Karten zeigen die Welt genau einmal: kein Herauszoomen, bis sie sich wiederholt
+  const WORLD_ONLY = { latLngBounds: { north: 85, south: -85, west: -180, east: 180 }, strictBounds: true };
+
   // ---------- Suchphase: Street View + Karte ----------
 
   let playPano = null;
@@ -153,6 +156,7 @@
     if (playMap) return;
     svService = new google.maps.StreetViewService();
     playMap = new google.maps.Map($('#pano'), {
+        restriction: WORLD_ONLY,
       center: { lat: 48, lng: 10 },
       zoom: 4,
       minZoom: 2,
@@ -542,6 +546,7 @@
           && spotStart && spotPano.getPano() !== spotStart) spotPano.setPano(spotStart);
       });
       spotMap = new google.maps.Map($('#spot-map'), {
+        restriction: WORLD_ONLY,
         center: { lat: 25, lng: 10 }, zoom: 1, minZoom: 1,
         disableDefaultUI: true, zoomControl: true, clickableIcons: false,
         gestureHandling: 'greedy', draggableCursor: 'crosshair',
@@ -620,6 +625,7 @@
     mapsReady.then(() => {
       if (!resultMap) {
         resultMap = new google.maps.Map($('#spot-result-map'), {
+        restriction: WORLD_ONLY,
           center: ans, zoom: 3, minZoom: 1, disableDefaultUI: true, zoomControl: true,
           clickableIcons: false, gestureHandling: 'greedy',
         });
