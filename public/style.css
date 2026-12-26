@@ -506,6 +506,12 @@ body[data-mode=finder] .only-spotter, body[data-mode=spotter] .only-finder { dis
 .spot-guess #spot-status { margin: 6px 0 0; font-size: .82rem; }
 .spot-guess #spot-status:empty { display: none; }
 .spot-map-toggle { display: none; }
+.spot-actions { display: flex; gap: 8px; }
+.spot-actions #spot-submit { flex: 1; min-width: 0; width: auto; margin: 0; }
+#spot-full { flex: none; display: flex; align-items: center; margin-left: auto; padding: 8px 12px; }
+#spot-full .exit { display: none; }
+.spot-guess.full #spot-full .enter { display: none; }
+.spot-guess.full #spot-full .exit { display: inline; }
 
 .spot-reveal { position: absolute; inset: 0; z-index: 4; background: var(--bg); }
 .spot-result-panel {
@@ -537,6 +543,16 @@ body[data-mode=finder] .only-spotter, body[data-mode=spotter] .only-finder { dis
     padding-bottom: calc(14px + env(safe-area-inset-bottom));
   }
   #spot-result-map { bottom: 30dvh; }
+}
+
+/* Tipp-Karte im Vollbild: Rundeninfo mit Timer bleibt darüber sichtbar */
+.spot-info { z-index: 3; }
+.spot-guess.full, .spot-guess.full:hover, .spot-guess.full:focus-within {
+  inset: 0; width: auto; border: 0; border-radius: 0;
+  display: flex; flex-direction: column; transition: none;
+}
+.spot-guess.full .spot-map, .spot-guess.full:hover .spot-map, .spot-guess.full:focus-within .spot-map {
+  flex: 1; min-height: 0; height: auto; transition: none;
 }
 
 .setting select { flex: 1; min-width: 0; }

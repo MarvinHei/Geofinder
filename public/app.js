@@ -531,6 +531,15 @@
     render();
   }
 
+  function setSpotFull(full) {
+    $('#spot-guess').classList.toggle('full', full);
+    const label = full ? 'Vollbild verlassen' : 'Karte im Vollbild';
+    const btn = $('#spot-full');
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+    btn.setAttribute('aria-pressed', String(full));
+  }
+
   function setupSpotRound() {
     const sp = state.spot;
     const moving = state.settings.moving;
@@ -567,6 +576,7 @@
     spotMap.setZoom(1);
     if (sp.myGuess) placeSpotMarker(sp.myGuess); // nach dem Neuladen
     $('#spot-guess').classList.remove('open');
+    setSpotFull(false);
     render();
   }
 
@@ -1321,8 +1331,16 @@
     const p = spotMarker.getPosition();
     socket.emit('spot:guess', { lat: p.lat(), lng: p.lng() });
     $('#spot-guess').classList.remove('open');
+    setSpotFull(false);
   });
-  $('#spot-map-toggle').addEventListener('click', () => $('#spot-guess').classList.toggle('open'));
+  $('#spot-map-toggle').addEventListener('click', () => {
+    $('#spot-guess').classList.toggle('open');
+    setSpotFull(false);
+  });
+  $('#spot-full').addEventListener('click', () => setSpotFull(!$('#spot-guess').classList.contains('full')));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') setSpotFull(false);
+  });
   $('#spot-home').addEventListener('click', () => spotPano && spotStart && spotPano.setPano(spotStart));
   $('#spot-end').addEventListener('click', () => socket.emit('game:end'));
   $('#spot-next').addEventListener('click', () => socket.emit('spot:next'));

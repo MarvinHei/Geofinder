@@ -181,7 +181,10 @@
 
     <div id="spot-guess" class="spot-guess">
       <div id="spot-map" class="spot-map"></div>
-      <button id="spot-submit" class="btn primary wide" disabled>Tipp abgeben</button>
+      <div class="spot-actions">
+        <button id="spot-submit" class="btn primary wide" disabled>Tipp abgeben</button>
+        <button id="spot-full" class="btn ghost" type="button" title="Karte im Vollbild" aria-label="Karte im Vollbild" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path class="enter" d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/><path class="exit" d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg></button>
+      </div>
       <p id="spot-status" class="muted center-text"></p>
     </div>
     <button id="spot-map-toggle" class="btn primary spot-map-toggle">Karte</button>
